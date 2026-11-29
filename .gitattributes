@@ -1,0 +1,26 @@
+# Default text detection with normalized LF in repo
+* text=auto
+
+# Keep frontend, Python scripts, docs, configs, and Linux shell scripts as LF
+*.sh           text eol=lf
+*.py           text eol=lf
+*.js           text eol=lf
+*.css          text eol=lf
+*.html         text eol=lf
+*.json         text eol=lf
+*.yml          text eol=lf
+*.yaml         text eol=lf
+*.md           text eol=lf
+*.txt          text eol=lf
+.gitignore     text eol=lf
+.gitattributes text eol=lf
+
+# Keep Windows batch scripts as CRLF
+*.bat          text eol=crlf
+*.cmd          text eol=crlf
+
+# Binary files
+*.xlsx         binary
+*.png          binary
+*.jpg          binary
+*.ico          binary
