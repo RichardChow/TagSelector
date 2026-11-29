@@ -1,0 +1,5305 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>[设计参考] Tag Selector — Composer 工作台原型</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  [hidden] { display: none !important; }
+
+  html, body {
+    height: 100%;
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  /* ==========================================================================
+     Warm Ink + Strict <=5% Terracotta Design System (Scoped to .workbench)
+     Accent (#B85635 / #D97757) is strictly reserved for:
+       1. Primary CTA buttons & Composer submit
+       2. 2px left selection bar (active config & matched tree rows)
+       3. Live hit counter capsule (● N 用例)
+     ========================================================================== */
+  .workbench {
+    --bg-canvas: #F9F8F5;
+    --bg-rail: #F3F1EB;
+    --bg-hover: #ECE9E0;
+    --bg-active: #E4E0D5;
+    --bg-elevated: #FFFFFF;
+    --bg-code: #F2EFE7;
+    --border-hairline: #E6E3DA;
+    --border-strong: #D2CEC2;
+
+    --ink-1: #1C1A17;
+    --ink-2: #4D4941;
+    --ink-3: #7C766B;
+    --ink-4: #A6A094;
+
+    --accent: #B85635;
+    --accent-hover: #9F4628;
+    --accent-fg: #FFFFFF;
+    --accent-soft: #F6EAE4;
+    --accent-border: #E2BEB0;
+
+    --ok-fg: #2B6CB0;
+    --success-fg: #2B6A4C;
+    --success-bg: #E9F3EE;
+    --warn-fg: #8C5820;
+    --warn-bg: #F8EFE2;
+
+    --tag-bg: #EFECE4;
+    --shadow-composer: 0 8px 28px -6px rgba(28, 25, 20, 0.09), 0 2px 6px -1px rgba(28, 25, 20, 0.05);
+    --shadow-popover: 0 12px 32px -6px rgba(28, 25, 20, 0.15), 0 2px 8px -2px rgba(28, 25, 20, 0.07);
+    --backdrop: rgba(24, 22, 18, 0.34);
+
+    --font-sans: "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, "Microsoft YaHei UI", "PingFang SC", sans-serif;
+    --font-mono: "Cascadia Mono", "JetBrains Mono", Consolas, "SFMono-Regular", "Courier New", monospace;
+    --font-serif: Georgia, "Noto Serif SC", "Source Han Serif SC", "Songti SC", serif;
+
+    --r-sm: 6px;
+    --r-md: 10px;
+    --r-lg: 16px;
+    --ease: cubic-bezier(0.16, 1, 0.3, 1);
+
+    display: flex;
+    width: 100%;
+    height: 100vh;
+    min-height: 560px;
+    background: var(--bg-canvas);
+    color: var(--ink-1);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.45;
+    position: relative;
+    overflow: hidden;
+    transition: background-color 150ms var(--ease), color 150ms var(--ease);
+  }
+
+  .workbench.dark {
+    --bg-canvas: #181715;
+    --bg-rail: #131210;
+    --bg-hover: #22211E;
+    --bg-active: #2B2925;
+    --bg-elevated: #23221F;
+    --bg-code: #12110F;
+    --border-hairline: #2C2A26;
+    --border-strong: #3E3B35;
+
+    --ink-1: #EFECE4;
+    --ink-2: #BAB5A9;
+    --ink-3: #878277;
+    --ink-4: #615D54;
+
+    --accent: #D97757;
+    --accent-hover: #E3896B;
+    --accent-fg: #FFFFFF;
+    --accent-soft: #35231D;
+    --accent-border: #613D30;
+
+    --success-fg: #74C69D;
+    --success-bg: #1E3229;
+    --warn-fg: #E3B371;
+    --warn-bg: #33281A;
+
+    --tag-bg: #252320;
+    --shadow-composer: 0 10px 30px -6px rgba(0, 0, 0, 0.5), 0 2px 6px rgba(0, 0, 0, 0.32);
+    --shadow-popover: 0 14px 36px -6px rgba(0, 0, 0, 0.62), 0 2px 8px rgba(0, 0, 0, 0.4);
+    --backdrop: rgba(0, 0, 0, 0.58);
+  }
+
+  button, input, select, textarea {
+    font-family: inherit;
+    font-size: inherit;
+    color: inherit;
+  }
+  button { border: 0; background: none; cursor: pointer; }
+
+  .tabular { font-variant-numeric: tabular-nums; }
+  .mono { font-family: var(--font-mono); }
+  .serif { font-family: var(--font-serif); }
+
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 999px; }
+  ::-webkit-scrollbar-thumb:hover { background: var(--ink-3); }
+
+  /* ==========================================================================
+     1. Left Sidebar — Saved Configurations & Unified 3-Page Shell Nav
+     ========================================================================== */
+  .left-rail {
+    width: 248px;
+    flex-shrink: 0;
+    background: var(--bg-rail);
+    border-right: 1px solid var(--border-hairline);
+    display: flex;
+    flex-direction: column;
+    transition: width 150ms var(--ease);
+    z-index: 25;
+  }
+
+  .workbench.left-collapsed .left-rail { width: 46px; }
+  .workbench.left-collapsed .rail-hide-when-collapsed { display: none !important; }
+  .workbench.left-collapsed .rail-header { justify-content: center; padding: 10px 0; }
+  .workbench.left-collapsed .rail-collapsed-icons { display: flex !important; }
+
+  .rail-header {
+    height: 44px;
+    padding: 0 10px 0 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-bottom: 1px solid var(--border-hairline);
+    flex-shrink: 0;
+  }
+  .brand-title {
+    font-family: var(--font-serif);
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: var(--ink-1);
+    white-space: nowrap;
+  }
+
+  .icon-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: var(--r-sm);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--ink-3);
+    transition: background-color 120ms var(--ease), color 120ms var(--ease);
+    flex-shrink: 0;
+  }
+  .icon-btn:hover { background: var(--bg-hover); color: var(--ink-1); }
+
+  /* Unified 3-page shell switcher */
+  .shell-switcher {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 2px;
+    margin: 8px 10px 6px;
+    padding: 2px;
+    background: var(--bg-hover);
+    border-radius: var(--r-sm);
+    flex-shrink: 0;
+  }
+  .shell-tab {
+    height: 24px;
+    border-radius: 4px;
+    font-size: 12px;
+    color: var(--ink-3);
+    font-weight: 500;
+    transition: background-color 120ms var(--ease), color 120ms var(--ease);
+  }
+  .shell-tab:hover { color: var(--ink-1); }
+  .shell-tab.active {
+    background: var(--bg-elevated);
+    color: var(--ink-1);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+  }
+
+  .rail-actions {
+    padding: 4px 10px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    border-bottom: 1px solid var(--border-hairline);
+    flex-shrink: 0;
+  }
+
+  .rail-btn-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .new-cfg-btn {
+    flex: 1;
+    height: 28px;
+    padding: 0 9px;
+    border-radius: var(--r-sm);
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-canvas);
+    color: var(--ink-1);
+    font-size: 12px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    transition: background-color 120ms var(--ease), border-color 120ms var(--ease);
+  }
+  .new-cfg-btn:hover { background: var(--bg-hover); border-color: var(--border-strong); }
+
+  .rail-search-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+  .rail-search {
+    width: 100%;
+    height: 28px;
+    padding: 0 24px 0 8px;
+    border-radius: var(--r-sm);
+    border: 1px solid var(--border-hairline);
+    background: transparent;
+    font-size: 12px;
+    color: var(--ink-1);
+    outline: none;
+  }
+  .rail-search::placeholder { color: var(--ink-4); }
+  .rail-search:focus { background: var(--bg-elevated); border-color: var(--border-strong); }
+
+  .rail-sort-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .rail-sort-select {
+    flex: 1;
+    height: 26px;
+    padding: 0 6px;
+    border-radius: var(--r-sm);
+    border: 1px solid var(--border-hairline);
+    background: transparent;
+    font-size: 12px;
+    color: var(--ink-2);
+    outline: none;
+  }
+  .rail-sort-select:focus { background: var(--bg-elevated); border-color: var(--border-strong); }
+
+  .rail-list-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 4px 6px 10px;
+  }
+
+  .rail-section-label {
+    padding: 8px 8px 4px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ink-3);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .cfg-item {
+    position: relative;
+    padding: 6px 8px 6px 10px;
+    border-radius: var(--r-sm);
+    cursor: pointer;
+    transition: background-color 120ms var(--ease);
+    margin-bottom: 2px;
+  }
+  .cfg-item:hover { background: var(--bg-hover); }
+  /* 2px left terracotta bar for active / selected config */
+  .cfg-item.active {
+    background: var(--bg-hover);
+    box-shadow: inset 2px 0 0 var(--accent);
+  }
+  .cfg-item.draft-handoff {
+    border: 1px dashed var(--border-strong);
+    margin-bottom: 6px;
+  }
+
+  .cfg-item-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+  }
+  .cfg-name {
+    min-width: 0;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--ink-1);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .cfg-dirty-dot { color: var(--accent); font-weight: 700; }
+
+  .tiny-badge {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    line-height: 14px;
+    padding: 0 4px;
+    border-radius: 3px;
+    border: 1px solid var(--border-strong);
+    color: var(--ink-3);
+    flex-shrink: 0;
+  }
+
+  .cfg-desc-line {
+    margin-top: 2px;
+    font-size: 12px;
+    color: var(--ink-3);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .cfg-meta {
+    margin-top: 2px;
+    font-size: 12px;
+    color: var(--ink-4);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  .cfg-hover-tools {
+    display: none;
+    align-items: center;
+    gap: 1px;
+    flex-shrink: 0;
+  }
+  .cfg-item:hover .cfg-hover-tools,
+  .cfg-item.active .cfg-hover-tools { display: inline-flex; }
+
+  .mini-tool-btn {
+    padding: 1px 4px;
+    border-radius: 4px;
+    font-size: 12px;
+    color: var(--ink-3);
+  }
+  .mini-tool-btn:hover { background: var(--bg-active); color: var(--ink-1); }
+  .mini-tool-btn.pinned { color: var(--ink-1); font-weight: 700; }
+
+  .cfg-dirty-bar {
+    margin-top: 6px;
+    padding-top: 5px;
+    border-top: 1px dashed var(--border-strong);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    color: var(--ink-2);
+  }
+  .cfg-dirty-actions { display: inline-flex; gap: 4px; }
+  .micro-link {
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--ink-2);
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-hairline);
+  }
+  .micro-link:hover { border-color: var(--border-strong); color: var(--ink-1); }
+  .micro-link.primary-micro {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--accent-fg);
+  }
+
+  .rail-pagination {
+    padding: 4px 10px;
+    border-top: 1px solid var(--border-hairline);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+  .page-btn {
+    min-width: 24px;
+    height: 22px;
+    padding: 0 5px;
+    border-radius: 4px;
+    font-size: 12px;
+    color: var(--ink-2);
+    border: 1px solid transparent;
+  }
+  .page-btn:hover:not(:disabled) { background: var(--bg-hover); }
+  .page-btn.active {
+    background: var(--bg-elevated);
+    border-color: var(--border-strong);
+    font-weight: 600;
+    color: var(--ink-1);
+  }
+  .page-btn:disabled { opacity: 0.35; cursor: default; }
+
+  .rail-footer {
+    padding: 7px 10px;
+    border-top: 1px solid var(--border-hairline);
+    font-size: 12px;
+    color: var(--ink-3);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .rail-collapsed-icons {
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding: 10px 0;
+  }
+
+  /* ==========================================================================
+     2. Center Main Stage
+     ========================================================================== */
+  .center-stage {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-canvas);
+    position: relative;
+  }
+
+  .stage-topbar {
+    min-height: 44px;
+    padding: 6px 14px;
+    border-bottom: 1px solid var(--border-hairline);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    flex-shrink: 0;
+  }
+
+  .topbar-left, .topbar-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  /* Neutral Ink Team Tabs (Fix #5: no terracotta underline here!) */
+  .team-filter { display: inline-flex; align-items: center; gap: 2px; }
+  .team-btn {
+    height: 26px;
+    padding: 0 8px;
+    border-radius: var(--r-sm);
+    font-size: 12px;
+    color: var(--ink-3);
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    transition: background-color 120ms var(--ease), color 120ms var(--ease);
+  }
+  .team-btn:hover { color: var(--ink-1); background: var(--bg-hover); }
+  .team-btn.active {
+    color: var(--ink-1);
+    font-weight: 600;
+    background: var(--bg-hover);
+    box-shadow: inset 0 -1.5px 0 var(--ink-1);
+    border-radius: 6px 6px 2px 2px;
+  }
+  .team-cnt {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--ink-4);
+    font-weight: 400;
+  }
+
+  .v-sep { width: 1px; height: 16px; background: var(--border-hairline); flex-shrink: 0; }
+
+  .quiet-select {
+    height: 26px;
+    max-width: 152px;
+    padding: 0 6px;
+    border-radius: var(--r-sm);
+    border: 1px solid var(--border-hairline);
+    background: transparent;
+    font-size: 12px;
+    color: var(--ink-2);
+    outline: none;
+    cursor: pointer;
+  }
+  .quiet-select:hover, .quiet-select:focus {
+    border-color: var(--border-strong);
+    background: var(--bg-elevated);
+  }
+
+  .search-box { position: relative; display: inline-flex; align-items: center; }
+  .tree-search-input {
+    width: 176px;
+    height: 26px;
+    padding: 0 28px 0 8px;
+    border-radius: var(--r-sm);
+    border: 1px solid var(--border-hairline);
+    background: transparent;
+    font-size: 12px;
+    color: var(--ink-1);
+    outline: none;
+    transition: width 150ms var(--ease), border-color 120ms var(--ease), background-color 120ms var(--ease);
+  }
+  .tree-search-input::placeholder { color: var(--ink-4); }
+  .tree-search-input:focus {
+    width: 220px;
+    background: var(--bg-elevated);
+    border-color: var(--border-strong);
+  }
+  .kbd-hint {
+    position: absolute;
+    right: 6px;
+    padding: 0 5px;
+    border-radius: 4px;
+    border: 1px solid var(--border-hairline);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--ink-4);
+    pointer-events: none;
+  }
+  .clear-search-btn {
+    position: absolute;
+    right: 5px;
+    width: 18px;
+    height: 18px;
+    border-radius: 4px;
+    color: var(--ink-3);
+    font-size: 13px;
+    line-height: 1;
+  }
+  .clear-search-btn:hover { background: var(--bg-hover); color: var(--ink-1); }
+
+  /* Neutral ghost buttons (Fix #5: active toggle uses warm ink, not terracotta) */
+  .ghost-btn {
+    height: 26px;
+    padding: 0 8px;
+    border-radius: var(--r-sm);
+    border: 1px solid var(--border-hairline);
+    font-size: 12px;
+    color: var(--ink-2);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    transition: background-color 120ms var(--ease), border-color 120ms var(--ease), color 120ms var(--ease);
+    white-space: nowrap;
+  }
+  .ghost-btn:hover {
+    background: var(--bg-hover);
+    border-color: var(--border-strong);
+    color: var(--ink-1);
+  }
+  .ghost-btn.active {
+    border-color: var(--ink-2);
+    background: var(--bg-hover);
+    color: var(--ink-1);
+    font-weight: 500;
+  }
+
+  .shortcut-strip {
+    padding: 4px 14px;
+    border-bottom: 1px solid var(--border-hairline);
+    background: var(--bg-rail);
+    font-size: 12px;
+    color: var(--ink-3);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .shortcut-strip kbd {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    padding: 0 4px;
+    border-radius: 4px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-canvas);
+    color: var(--ink-2);
+  }
+
+  /* Suite Tree Scroll Region */
+  .tree-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 8px 10px 18px;
+  }
+  .tree-ul { list-style: none; }
+  .tree-children {
+    list-style: none;
+    margin-left: 13px;
+    padding-left: 7px;
+    border-left: 1px solid var(--border-hairline);
+  }
+
+  .tree-row {
+    min-height: 28px;
+    padding: 2px 8px 2px 6px;
+    border-radius: var(--r-sm);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    transition: background-color 120ms var(--ease);
+    outline: none;
+  }
+  .tree-row:hover,
+  .tree-row.is-kb-focus { background: var(--bg-hover); }
+  .tree-row.is-matched { box-shadow: inset 2px 0 0 var(--accent); }
+  .tree-row.is-flash { background: var(--accent-soft); }
+  .tree-row.is-debug-row .node-title { color: var(--ink-4); text-decoration: line-through; }
+
+  .row-left {
+    min-width: 0;
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .chev-btn {
+    width: 18px;
+    height: 18px;
+    border-radius: 4px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--ink-3);
+    flex-shrink: 0;
+  }
+  .chev-btn:hover { background: var(--bg-active); color: var(--ink-1); }
+  .leaf-dot {
+    width: 18px;
+    text-align: center;
+    color: var(--ink-4);
+    font-size: 12px;
+    flex-shrink: 0;
+    user-select: none;
+  }
+
+  .node-title {
+    color: var(--ink-1);
+    cursor: pointer;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 420px;
+  }
+  .node-title.is-suite { font-weight: 600; }
+  .node-title.is-subsuite { font-weight: 500; }
+  .node-title.is-file { font-family: var(--font-mono); font-size: 12px; color: var(--ink-2); }
+  .node-title.is-case { font-size: 12.5px; color: var(--ink-2); }
+
+  /* Restrained Monochrome Tag System */
+  .tag-token {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 18px;
+    border-radius: var(--r-sm);
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    cursor: pointer;
+    transition: border-color 120ms var(--ease), background-color 120ms var(--ease), color 120ms var(--ease);
+    white-space: nowrap;
+  }
+  .tag-token.readonly { cursor: default; }
+
+  .tag-token.cat-suite_all {
+    padding: 0 4px;
+    font-weight: 600;
+    color: var(--ink-2);
+    background: transparent;
+    border: 1px solid transparent;
+  }
+  .tag-token.cat-suite_all:not(.readonly):hover { background: var(--bg-active); color: var(--ink-1); }
+
+  .tag-token.cat-feature,
+  .tag-token.cat-vdp {
+    padding: 0 6px;
+    background: var(--tag-bg);
+    color: var(--ink-2);
+    border: 1px solid var(--border-hairline);
+  }
+  .tag-token.cat-feature:not(.readonly):hover,
+  .tag-token.cat-vdp:not(.readonly):hover { border-color: var(--border-strong); color: var(--ink-1); }
+
+  /* Used in Read-Only Tree mode so ci_night / regression & owner:* are visible */
+  .tag-token.cat-level {
+    padding: 0 5px;
+    color: var(--ink-2);
+    background: transparent;
+    border: 1px solid var(--border-strong);
+  }
+  .tag-token.cat-owner {
+    padding: 0 5px;
+    color: var(--ink-3);
+    background: transparent;
+    border: 1px solid var(--border-hairline);
+  }
+
+  .tag-token.cat-team {
+    padding: 0 4px;
+    color: var(--ink-3);
+    border: 1px solid transparent;
+  }
+  .tag-token.cat-team:not(.readonly):hover { color: var(--ink-1); background: var(--bg-active); }
+
+  .tag-token.cat-env {
+    padding: 0 5px;
+    color: var(--ink-3);
+    background: transparent;
+    border: 1px dashed var(--border-strong);
+  }
+  .tag-token.cat-env:not(.readonly):hover { color: var(--ink-1); border-style: solid; }
+
+  .tag-token.cat-debug {
+    padding: 0 5px;
+    color: var(--ink-4);
+    text-decoration: line-through;
+    border: 1px dashed var(--border-hairline);
+  }
+  .tag-token.cat-muted {
+    padding: 0 4px;
+    font-style: italic;
+    color: var(--ink-4);
+    border: 1px dotted var(--border-strong);
+  }
+
+  /* Fix #5: Selected tags use neutral ink border + tiny terracotta dot instead of orange fill */
+  .tag-token.is-inc {
+    color: var(--ink-1) !important;
+    background: var(--bg-elevated) !important;
+    border: 1px solid var(--ink-2) !important;
+    font-weight: 600;
+  }
+  .tag-token.is-inc::before {
+    content: "";
+    width: 5px;
+    height: 5px;
+    border-radius: 999px;
+    background: var(--accent);
+    display: inline-block;
+  }
+  .tag-token.is-exc {
+    color: var(--ink-3) !important;
+    text-decoration: line-through;
+    border: 1px solid var(--ink-3) !important;
+    background: var(--bg-hover) !important;
+  }
+
+  .cross-sup { font-size: 12px; color: var(--ink-3); opacity: 0.85; }
+
+  .row-right { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+
+  .owner-avatar {
+    width: 18px;
+    height: 18px;
+    border-radius: 999px;
+    background: var(--tag-bg);
+    border: 1px solid var(--border-strong);
+    color: var(--ink-2);
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: -0.03em;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .owner-avatar:hover,
+  .owner-avatar.active {
+    border-color: var(--ink-1);
+    color: var(--ink-1);
+    background: var(--bg-elevated);
+  }
+
+  .row-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    opacity: 0;
+    pointer-events: none;
+    transform: translateX(3px);
+    transition: opacity 130ms var(--ease), transform 130ms var(--ease);
+  }
+  .tree-row:hover .row-actions,
+  .tree-row:focus-within .row-actions,
+  .tree-row.is-kb-focus .row-actions,
+  .row-actions.has-active {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translateX(0);
+  }
+
+  .act-pill {
+    height: 20px;
+    padding: 0 6px;
+    border-radius: var(--r-sm);
+    border: 1px solid var(--border-strong);
+    background: var(--bg-elevated);
+    color: var(--ink-2);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 18px;
+  }
+  .act-pill:hover:not(:disabled) { border-color: var(--ink-1); color: var(--ink-1); }
+  .act-pill:disabled { opacity: 0.32; cursor: not-allowed; }
+  .act-pill.active {
+    background: var(--ink-1);
+    border-color: var(--ink-1);
+    color: var(--bg-canvas);
+  }
+
+  .row-counts {
+    min-width: 66px;
+    text-align: right;
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 12px;
+    color: var(--ink-4);
+    user-select: none;
+  }
+  .row-counts .cnt-nonzero { color: var(--ink-3); }
+
+  /* ==========================================================================
+     TXT Generator Center Scroll (1:1 Original Parameters + Merged Args + Env Files)
+     ========================================================================== */
+  .txt-stage-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 16px 20px 16px;
+  }
+  .txt-container {
+    max-width: 780px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+  .txt-block {
+    padding-bottom: 16px;
+    border-bottom: 1px solid var(--border-hairline);
+  }
+  .txt-block:last-child { border-bottom: 0; padding-bottom: 4px; }
+
+  .block-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  .block-title {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--ink-1);
+  }
+  .req-star { color: var(--accent); margin-left: 2px; }
+  .opt-note { color: var(--ink-4); font-weight: 400; font-size: 12px; }
+
+  .form-grid-2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px 14px;
+  }
+  .field-group { display: flex; flex-direction: column; gap: 4px; }
+  .field-group.span-2 { grid-column: 1 / -1; }
+  .field-label { font-size: 12px; font-weight: 500; color: var(--ink-2); }
+
+  .field-input {
+    height: 30px;
+    padding: 0 9px;
+    border-radius: var(--r-sm);
+    border: 1px solid var(--border-strong);
+    background: var(--bg-elevated);
+    font-size: 12.5px;
+    outline: none;
+  }
+  .field-input:focus { border-color: var(--ink-2); }
+
+  /* Merged Args Preview Box in TXT Mode */
+  .merged-args-box {
+    max-height: 152px;
+    overflow-y: auto;
+    padding: 8px 10px;
+    border-radius: var(--r-md);
+    background: var(--bg-code);
+    border: 1px solid var(--border-hairline);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .merged-arg-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 2px 6px;
+    border-radius: 4px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--ink-1);
+  }
+  .merged-arg-row.is-extra {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-hairline);
+  }
+  .inline-hint-note {
+    margin-bottom: 6px;
+    font-size: 12px;
+    color: var(--warn-fg);
+  }
+
+  /* Environment Files Accordion (AT / Data / CES | PTP + Custom) */
+  .env-accordion {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .env-group {
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--r-md);
+    background: var(--bg-rail);
+    overflow: hidden;
+  }
+  .env-head {
+    height: 34px;
+    padding: 0 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .env-toggle {
+    flex: 1;
+    text-align: left;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--ink-1);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .env-body {
+    padding: 8px 10px 10px;
+    border-top: 1px solid var(--border-hairline);
+    background: var(--bg-canvas);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .file-chip {
+    height: 26px;
+    padding: 0 9px;
+    border-radius: var(--r-sm);
+    border: 1px solid var(--border-strong);
+    background: var(--bg-elevated);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--ink-2);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    user-select: none;
+  }
+  .file-chip:hover { border-color: var(--ink-2); color: var(--ink-1); }
+  .file-chip.variant { border-style: dashed; }
+  .file-chip input { accent-color: var(--ink-1); cursor: pointer; }
+
+  .custom-file-row {
+    margin-top: 8px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .selected-files-bar {
+    margin-top: 10px;
+    padding: 8px 10px;
+    border-radius: var(--r-md);
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-rail);
+  }
+  .selected-files-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    color: var(--ink-2);
+    margin-bottom: 6px;
+  }
+  .selected-files-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+
+  /* ==========================================================================
+     Floating Bottom Rule Composer (Shared by Selector & TXT Extra RF Argument)
+     ========================================================================== */
+  .composer-dock {
+    padding: 0 16px 14px;
+    flex-shrink: 0;
+    position: relative;
+    z-index: 15;
+  }
+
+  .composer-hint {
+    padding: 0 6px 5px;
+    font-size: 12px;
+    color: var(--ink-3);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .composer-hint.is-warn { color: var(--warn-fg); }
+
+  /* Fix #5: Focus-within uses neutral strong ink border, not orange border */
+  .composer-box {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--r-lg);
+    box-shadow: var(--shadow-composer);
+    padding: 10px 12px 8px;
+    transition: border-color 140ms var(--ease), box-shadow 140ms var(--ease);
+    position: relative;
+  }
+  .composer-box:focus-within {
+    border-color: var(--ink-2);
+  }
+
+  .composer-tokens-flow {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    max-height: 108px;
+    overflow-y: auto;
+    padding-bottom: 2px;
+  }
+
+  /* Neutral warm tokens inside Composer (Fix #3 & Fix #5) */
+  .rule-token {
+    height: 24px;
+    padding: 0 4px 0 8px;
+    border-radius: var(--r-sm);
+    border: 1px solid var(--border-strong);
+    background: var(--bg-canvas);
+    color: var(--ink-1);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .rule-token.is-zero {
+    border-style: dashed;
+    color: var(--warn-fg);
+  }
+  .rule-token.is-exc {
+    border-style: dashed;
+    color: var(--ink-2);
+  }
+  .rule-prefix {
+    color: var(--ink-3);
+    font-size: 12px;
+  }
+  .rule-hit-num {
+    padding: 0 4px;
+    border-radius: 4px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-hairline);
+    color: var(--ink-3);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+  .rule-rm {
+    width: 18px;
+    height: 18px;
+    border-radius: 4px;
+    color: var(--ink-3);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .rule-rm:hover { background: var(--bg-hover); color: var(--ink-1); }
+
+  .composer-input {
+    flex: 1;
+    min-width: 220px;
+    height: 26px;
+    border: 0;
+    background: transparent;
+    color: var(--ink-1);
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    outline: none;
+  }
+  .composer-input::placeholder {
+    font-family: var(--font-sans);
+    color: var(--ink-4);
+  }
+
+  .composer-footer {
+    margin-top: 6px;
+    padding-top: 6px;
+    border-top: 1px solid var(--border-hairline);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .composer-presets {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+  .preset-pill {
+    height: 22px;
+    padding: 0 7px;
+    border-radius: var(--r-sm);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--ink-3);
+    background: transparent;
+    border: 1px solid transparent;
+  }
+  .preset-pill:hover { background: var(--bg-hover); color: var(--ink-1); }
+  .preset-pill.active {
+    color: var(--ink-1);
+    border-color: var(--border-strong);
+    background: var(--bg-hover);
+    font-weight: 600;
+  }
+
+  .composer-status-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    margin-left: auto;
+  }
+
+  /* Spot #3 of Terracotta: Live Hit Capsule */
+  .live-hit-pill {
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 999px;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-canvas);
+    color: var(--ink-2);
+    font-size: 12px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .live-hit-pill.has-hits {
+    border-color: var(--accent-border);
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  .hit-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: var(--ink-4);
+  }
+  .live-hit-pill.has-hits .hit-dot { background: var(--accent); }
+
+  .composer-submit-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    background: var(--accent);
+    color: var(--accent-fg);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .composer-submit-btn:hover:not(:disabled) { background: var(--accent-hover); }
+  .composer-submit-btn:disabled {
+    background: var(--bg-hover);
+    color: var(--ink-4);
+    cursor: default;
+  }
+
+  .autocomplete-menu {
+    position: absolute;
+    left: 12px;
+    right: 12px;
+    bottom: calc(100% + 6px);
+    max-height: 240px;
+    overflow-y: auto;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--r-md);
+    box-shadow: var(--shadow-popover);
+    padding: 4px;
+    z-index: 40;
+  }
+  .ac-row {
+    width: 100%;
+    padding: 5px 8px;
+    border-radius: var(--r-sm);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    text-align: left;
+    font-size: 12px;
+  }
+  .ac-row:hover, .ac-row.active { background: var(--bg-hover); }
+  .ac-tag { font-family: var(--font-mono); font-weight: 500; color: var(--ink-1); }
+  .ac-meta { font-family: var(--font-mono); font-size: 12px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+
+  /* ==========================================================================
+     3. Right Artifact Panel (Selector Output OR TXT Preview & Generate)
+     ========================================================================== */
+  .right-artifact {
+    width: 332px;
+    flex-shrink: 0;
+    background: var(--bg-canvas);
+    border-left: 1px solid var(--border-hairline);
+    display: flex;
+    flex-direction: column;
+    z-index: 30;
+  }
+  .workbench.right-collapsed .right-artifact { display: none; }
+
+  .artifact-header {
+    height: 44px;
+    padding: 0 12px 0 14px;
+    border-bottom: 1px solid var(--border-hairline);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .artifact-title { font-weight: 600; font-size: 13px; color: var(--ink-1); }
+
+  .seg-switch {
+    display: inline-flex;
+    padding: 2px;
+    border-radius: var(--r-sm);
+    background: var(--bg-hover);
+    gap: 2px;
+  }
+  .seg-btn {
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 4px;
+    font-size: 12px;
+    color: var(--ink-3);
+    font-weight: 500;
+  }
+  .seg-btn.active {
+    background: var(--bg-elevated);
+    color: var(--ink-1);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+  }
+
+  .artifact-code-section {
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--border-hairline);
+    flex-shrink: 0;
+  }
+  .code-block {
+    min-height: 84px;
+    max-height: 172px;
+    overflow: auto;
+    padding: 10px 12px;
+    border-radius: var(--r-md);
+    background: var(--bg-code);
+    border: 1px solid var(--border-hairline);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.55;
+    color: var(--ink-1);
+    white-space: pre-wrap;
+    word-break: break-all;
+  }
+  .code-empty { font-family: var(--font-serif); color: var(--ink-3); font-size: 13px; }
+
+  .artifact-stats-line {
+    margin-top: 8px;
+    font-size: 12px;
+    color: var(--ink-3);
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .artifact-stats-line strong {
+    color: var(--ink-1);
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .artifact-cta-row {
+    margin-top: 10px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .primary-btn {
+    height: 30px;
+    padding: 0 12px;
+    border-radius: var(--r-sm);
+    background: var(--accent);
+    color: var(--accent-fg);
+    font-size: 12px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    transition: background-color 120ms var(--ease);
+  }
+  .primary-btn:hover:not(:disabled) { background: var(--accent-hover); }
+  .primary-btn:disabled { opacity: 0.42; cursor: not-allowed; }
+
+  .secondary-btn {
+    height: 30px;
+    padding: 0 9px;
+    border-radius: var(--r-sm);
+    border: 1px solid var(--border-strong);
+    background: transparent;
+    color: var(--ink-1);
+    font-size: 12px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+  }
+  .secondary-btn:hover:not(:disabled) { background: var(--bg-hover); }
+  .secondary-btn:disabled { opacity: 0.42; cursor: not-allowed; }
+
+  /* TXT Right Panel Destination & Generate Controls */
+  .txt-right-controls {
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    overflow-y: auto;
+    flex: 1;
+  }
+  .dest-card {
+    padding: 8px 10px;
+    border-radius: var(--r-sm);
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-rail);
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    cursor: pointer;
+    margin-bottom: 6px;
+  }
+  .dest-card:hover { border-color: var(--border-strong); }
+  .dest-card input { margin-top: 3px; accent-color: var(--ink-1); }
+  .dest-title { font-size: 12.5px; font-weight: 600; color: var(--ink-1); }
+  .dest-sub { font-family: var(--font-mono); font-size: 12px; color: var(--ink-3); }
+  .gen-hint-text { font-size: 12px; color: var(--ink-3); line-height: 1.45; }
+
+  /* Matched Cases Inspector */
+  .matched-inspector {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .inspector-head {
+    padding: 8px 14px 6px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .inspector-filter {
+    margin: 0 14px 6px;
+    height: 26px;
+    padding: 0 8px;
+    border-radius: var(--r-sm);
+    border: 1px solid var(--border-hairline);
+    background: transparent;
+    font-size: 12px;
+    outline: none;
+  }
+  .inspector-filter:focus { background: var(--bg-elevated); border-color: var(--border-strong); }
+
+  .matched-list {
+    flex: 1;
+    overflow-y: auto;
+    padding: 2px 10px 14px;
+  }
+  .m-suite-group { margin-bottom: 6px; }
+  .m-suite-head {
+    width: 100%;
+    padding: 4px 6px;
+    border-radius: var(--r-sm);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ink-2);
+  }
+  .m-suite-head:hover { background: var(--bg-hover); }
+  .m-file-block {
+    padding: 2px 0 4px 10px;
+    border-left: 1px solid var(--border-hairline);
+    margin-left: 8px;
+  }
+  .m-file-title {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--ink-3);
+    padding: 2px 4px;
+    cursor: pointer;
+    border-radius: 4px;
+    display: block;
+    text-align: left;
+    width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .m-file-title:hover { color: var(--ink-1); background: var(--bg-hover); }
+  .m-case-item {
+    padding: 2px 4px 2px 10px;
+    font-size: 12px;
+    color: var(--ink-2);
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 6px;
+    border-radius: 4px;
+    cursor: pointer;
+  }
+  .m-case-item:hover { background: var(--bg-hover); color: var(--ink-1); }
+
+  /* ==========================================================================
+     Popovers, Ctrl+K Command Palette & Modals
+     ========================================================================== */
+  .context-popover {
+    position: fixed;
+    width: 316px;
+    max-width: calc(100vw - 24px);
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--r-md);
+    box-shadow: var(--shadow-popover);
+    padding: 8px;
+    z-index: 80;
+  }
+  .pop-title { font-size: 12.5px; font-weight: 600; color: var(--ink-1); padding: 2px 4px; }
+  .pop-sub { font-size: 12px; color: var(--ink-3); padding: 0 4px 6px; }
+  .pop-opt {
+    width: 100%;
+    padding: 6px 8px;
+    border-radius: var(--r-sm);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    text-align: left;
+    font-size: 12px;
+  }
+  .pop-opt:hover { background: var(--bg-hover); }
+  .pop-opt code { font-family: var(--font-mono); color: var(--ink-1); font-weight: 500; }
+
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: var(--backdrop);
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    padding-top: 56px;
+    z-index: 90;
+  }
+  .modal-card {
+    width: 520px;
+    max-width: calc(100vw - 28px);
+    max-height: calc(100vh - 96px);
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-strong);
+    border-radius: 12px;
+    box-shadow: var(--shadow-popover);
+    overflow: hidden;
+  }
+  .palette-input-row {
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border-hairline);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .palette-input { flex: 1; border: 0; background: transparent; font-size: 13.5px; outline: none; }
+  .palette-list { max-height: 310px; overflow-y: auto; padding: 6px; }
+  .palette-item {
+    width: 100%;
+    padding: 6px 10px;
+    border-radius: var(--r-sm);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    text-align: left;
+  }
+  .palette-item:hover, .palette-item.active { background: var(--bg-hover); }
+  .palette-foot {
+    padding: 6px 12px;
+    border-top: 1px solid var(--border-hairline);
+    background: var(--bg-rail);
+    font-size: 12px;
+    color: var(--ink-3);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .dialog-head {
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--border-hairline);
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-shrink: 0;
+  }
+  .dialog-body {
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    overflow-y: auto;
+    flex: 1;
+  }
+  .dialog-foot {
+    padding: 10px 16px;
+    border-top: 1px solid var(--border-hairline);
+    background: var(--bg-rail);
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  .diff-box {
+    padding: 8px 10px;
+    border-radius: var(--r-sm);
+    background: var(--bg-code);
+    border: 1px solid var(--border-hairline);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    max-height: 150px;
+    overflow-y: auto;
+  }
+  .diff-add { color: var(--success-fg); }
+  .diff-rem { color: var(--accent); text-decoration: line-through; }
+
+  .manage-row {
+    padding: 8px 10px;
+    border-radius: var(--r-sm);
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-canvas);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .result-banner {
+    padding: 8px 10px;
+    border-radius: var(--r-sm);
+    font-weight: 600;
+    font-size: 12.5px;
+  }
+  .result-banner.ok { background: var(--success-bg); color: var(--success-fg); }
+  .result-banner.warn { background: var(--warn-bg); color: var(--warn-fg); }
+
+  .toast-wrap {
+    position: fixed;
+    bottom: 18px;
+    right: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    z-index: 100;
+    pointer-events: none;
+  }
+  .toast-msg {
+    padding: 7px 12px;
+    border-radius: var(--r-sm);
+    background: var(--ink-1);
+    color: var(--bg-canvas);
+    font-size: 12px;
+    box-shadow: var(--shadow-popover);
+  }
+
+  /* Fix #6: Right panel turns into slide-over drawer below 1280px */
+  @media (max-width: 1279px) {
+    .right-artifact {
+      position: absolute;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      box-shadow: var(--shadow-popover);
+    }
+  }
+</style>
+</head>
+<body>
+<div id="workbench" class="workbench">
+  <!-- ==================== 1. LEFT SIDEBAR ==================== -->
+  <aside id="leftRail" class="left-rail" aria-label="配置列表与页面切换">
+    <div class="rail-header">
+      <span class="brand-title rail-hide-when-collapsed">Tag Selector</span>
+      <button id="btnToggleLeft" class="icon-btn" type="button" title="折叠/展开左侧栏">
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+          <rect x="2" y="2.5" width="12" height="11" rx="2"/>
+          <path d="M6 2.5v11"/>
+        </svg>
+      </button>
+    </div>
+
+    <div class="rail-collapsed-icons">
+      <button class="icon-btn" type="button" data-shell-jump="selector" title="标签选择器">
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 4.5h11M2.5 8h7M2.5 11.5h9"/></svg>
+      </button>
+      <button class="icon-btn" type="button" data-shell-jump="txt" title="TXT 配置生成">
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 2.5h5.5L12.5 5.5v8H4z"/><path d="M9 2.5v3.5h3.5"/></svg>
+      </button>
+      <button class="icon-btn" type="button" data-shell-jump="tree" title="只读 Suite 快照树">
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 3.5h4v3H3zM9 6.5h4v3H9zM9 11h4v2.5H9zM5 6.5v5.75h4M5 8h4"/></svg>
+      </button>
+    </div>
+
+    <!-- Unified 3-Page Shell Switcher -->
+    <div class="shell-switcher rail-hide-when-collapsed" role="tablist" aria-label="页面切换">
+      <button class="shell-tab active" type="button" data-shell="selector">选择器</button>
+      <button class="shell-tab" type="button" data-shell="txt">TXT 生成</button>
+      <button class="shell-tab" type="button" data-shell="tree">只读树</button>
+    </div>
+
+    <!-- Config Controls (Visible in BOTH Selector AND TXT Generator modes!) -->
+    <div id="railConfigControls" class="rail-actions rail-hide-when-collapsed">
+      <!-- Row for Selector Mode -->
+      <div id="selectorRailBtns" class="rail-btn-row">
+        <button id="btnNewBlankConfig" class="new-cfg-btn" type="button">＋ 新建空白</button>
+        <button id="btnOpenManage" class="ghost-btn" type="button" title="导入 / 导出 / 批量管理配置">管理</button>
+      </div>
+
+      <!-- Row for TXT Mode: Selected Count + Refresh -->
+      <div id="txtRailBtns" class="rail-btn-row" hidden>
+        <span id="txtSelectedCfgBadge" class="mono tabular" style="font-size:12px;color:var(--ink-2);flex:1">已选 0 项</span>
+        <button id="btnRefreshConfigs" class="ghost-btn" type="button">Refresh</button>
+      </div>
+
+      <!-- Search Box (Shared across Selector & TXT modes: searches name, desc, and args!) -->
+      <div class="rail-search-wrap">
+        <input id="cfgSearchInput" class="rail-search" type="text" placeholder="搜索配置名、描述或参数…" autocomplete="off">
+        <button id="btnClearCfgSearch" class="clear-search-btn" type="button" hidden title="清空">×</button>
+      </div>
+
+      <!-- 6-Way Sort Row (Shown in TXT Mode, matching original txt-generator.html) -->
+      <div id="txtSortRow" class="rail-sort-row" hidden>
+        <select id="cfgSortSelect" class="rail-sort-select" title="配置排序方式">
+          <option value="updatedAt:desc">最近更新优先</option>
+          <option value="updatedAt:asc">最早更新优先</option>
+          <option value="name:asc">名称 A → Z</option>
+          <option value="name:desc">名称 Z → A</option>
+          <option value="argCount:desc">参数数量最多</option>
+          <option value="argCount:asc">参数数量最少</option>
+        </select>
+      </div>
+    </div>
+
+    <div id="cfgListContainer" class="rail-list-scroll rail-hide-when-collapsed"></div>
+    <div id="cfgPagination" class="rail-pagination rail-hide-when-collapsed" hidden></div>
+
+    <div class="rail-footer rail-hide-when-collapsed">
+      <span id="snapshotStamp" class="tabular">加载快照…</span>
+      <span id="totalCfgsFooter" class="mono tabular">0 cfgs</span>
+    </div>
+  </aside>
+
+  <!-- ==================== 2. CENTER MAIN STAGE ==================== -->
+  <main class="center-stage">
+    <!-- Top Bar -->
+    <header class="stage-topbar">
+      <!-- Tree Filter Controls (Shown in Selector & Read-Only Tree modes) -->
+      <div id="treeTopFilters" class="topbar-left">
+        <div id="teamTabs" class="team-filter" role="tablist" aria-label="团队筛选">
+          <button class="team-btn active" type="button" data-team="all">All</button>
+          <button class="team-btn" type="button" data-team="data1">data1</button>
+          <button class="team-btn" type="button" data-team="data2">data2</button>
+          <button class="team-btn" type="button" data-team="unassigned">Other</button>
+        </div>
+
+        <span class="v-sep"></span>
+
+        <select id="ownerSelect" class="quiet-select" aria-label="按负责人筛选">
+          <option value="">全部负责人</option>
+        </select>
+
+        <div class="search-box">
+          <input id="treeSearchInput" class="tree-search-input" type="text" placeholder="搜索 Suite / 文件 / Tag…" autocomplete="off">
+          <span id="searchKbdHint" class="kbd-hint">/</span>
+          <button id="btnClearSearch" class="clear-search-btn" type="button" hidden title="清空搜索">×</button>
+        </div>
+      </div>
+
+      <!-- TXT Mode Header Title (Shown in TXT mode) -->
+      <div id="txtTopTitle" class="topbar-left" hidden>
+        <strong style="font-size:13.5px">TXT 部署配置生成器</strong>
+        <span id="txtMergedStatusBadge" class="mono tabular" style="font-size:12px;color:var(--ink-3)">Optional configs</span>
+      </div>
+
+      <div class="topbar-right">
+        <button id="btnOpenPalette" class="ghost-btn" type="button" title="模糊检索全部 456 个 Tag (Ctrl+K)">
+          <span>标签面板</span>
+          <span class="mono" style="color:var(--ink-4)">Ctrl+K</span>
+        </button>
+
+        <button id="btnToggleMuted" class="ghost-btn" type="button" title="显示或隐藏 sanity / my_test / fufu 等临时弱化标签">
+          显示临时/弱化标签
+        </button>
+
+        <button id="btnExpandTop" class="ghost-btn" type="button">展开一级</button>
+
+        <button id="btnThemeToggle" class="icon-btn" type="button" title="切换亮色 / 暖炭暗色模式">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+            <circle cx="8" cy="8" r="3.2"/>
+            <path d="M8 1.5v1.8M8 12.7v1.8M1.5 8h1.8M12.7 8h1.8M3.4 3.4l1.3 1.3M11.3 11.3l1.3 1.3M12.6 3.4l-1.3 1.3M4.7 11.3l-1.3 1.3"/>
+          </svg>
+        </button>
+
+        <button id="btnToggleRight" class="ghost-btn" type="button" title="显示/收起右侧面板">
+          <span id="rightToggleLabel">产出</span>
+          <span id="rightDrawerBadge" class="mono tabular" style="color:var(--accent)">0</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Persisted Dismissible Shortcut Strip -->
+    <div id="shortcutStrip" class="shortcut-strip">
+      <span>
+        悬停或 <kbd>↑</kbd><kbd>↓</kbd> 聚焦树行呼出 <strong>[CI] [Reg]</strong> · <kbd>/</kbd> 搜索 · <kbd>Ctrl+K</kbd> 检索 456 个 Tag · <kbd>C</kbd>/<kbd>R</kbd> 快捷添加 · <kbd>Shift</kbd>+点击 Tag 排除 · <kbd>Ctrl+Enter</kbd> 复制产出
+      </span>
+      <button id="btnDismissStrip" class="icon-btn" style="width:20px;height:20px" type="button" title="不再提示">×</button>
+    </div>
+
+    <!-- Center Body A: Suite Tree (Selector & Read-Only Tree) -->
+    <div id="suiteTreeScroll" class="tree-scroll" tabindex="0" aria-label="测试套件树"></div>
+
+    <!-- Center Body B: Complete 1:1 Original TXT Generator Workspace -->
+    <div id="txtStageScroll" class="txt-stage-scroll" hidden>
+      <div class="txt-container">
+        <!-- Section 1: Original Deployment Parameters -->
+        <section class="txt-block">
+          <div class="block-head">
+            <span class="block-title">1. Parameters（基础部署参数）</span>
+            <span class="opt-note">默认值 none / tar 生成时自动省略</span>
+          </div>
+          <div class="form-grid-2">
+            <div class="field-group span-2">
+              <label class="field-label" for="ftpPath">ftp_path<span class="req-star">*</span></label>
+              <input id="ftpPath" class="field-input mono" type="text" placeholder="\\netstore-ch\Version\..." autocomplete="off">
+            </div>
+            <div class="field-group span-2">
+              <label class="field-label" for="patchPath">patch_path <span class="opt-note">(optional)</span></label>
+              <input id="patchPath" class="field-input mono" type="text" placeholder="可选补丁包路径…" autocomplete="off">
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="ftpRing">ftp_ring</label>
+              <select id="ftpRing" class="field-input">
+                <option value="none">none (omit)</option>
+                <option value="all">all</option>
+              </select>
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="fileType">file_type</label>
+              <select id="fileType" class="field-input">
+                <option value="tar">tar (omit)</option>
+                <option value="bin">bin</option>
+              </select>
+            </div>
+          </div>
+        </section>
+
+        <!-- Section 2: Merged & Ordered Robot Framework Args -->
+        <section class="txt-block">
+          <div class="block-head">
+            <span class="block-title">2. args（合并后的 Robot Framework 参数）</span>
+            <span id="txtArgsCountBadge" class="mono tabular" style="font-size:12px;color:var(--ink-3)">0 args</span>
+          </div>
+          <div id="txtMergeWarn" class="inline-hint-note" hidden>
+            注意：合并后的参数同时包含 --suite 与 --include，Robot Framework 运行时会对两者取交集。
+          </div>
+          <div id="txtMergedArgsBox" class="merged-args-box"></div>
+        </section>
+
+        <!-- Section 3: Environment Files Accordion + Custom Filename + Summary -->
+        <section class="txt-block">
+          <div class="block-head">
+            <span class="block-title">3. Environment Files（目标环境文件选择）</span>
+            <span class="opt-note">支持一键选默认 / 全选 / 自定义 .txt</span>
+          </div>
+
+          <div id="environmentSelector" class="env-accordion">
+            <!-- AT Environment -->
+            <div class="env-group" data-env="at">
+              <div class="env-head">
+                <button class="env-toggle" type="button" data-env-toggle="at">
+                  <span class="env-caret">▾</span>
+                  <span>AT Environment</span>
+                </button>
+                <button class="ghost-btn" type="button" data-env-batch="at" title="一键选中或取消默认 104 / 105 / 106">Select Default</button>
+              </div>
+              <div class="env-body">
+                <label class="file-chip"><input type="checkbox" data-file="104.txt"><span>104.txt</span></label>
+                <label class="file-chip"><input type="checkbox" data-file="105.txt"><span>105.txt</span></label>
+                <label class="file-chip"><input type="checkbox" data-file="106.txt"><span>106.txt</span></label>
+                <label class="file-chip variant"><input type="checkbox" data-file="104_25_4bmr.txt"><span>104_25_4bmr.txt</span></label>
+                <label class="file-chip variant"><input type="checkbox" data-file="1022l_105.txt"><span>1022l_105.txt</span></label>
+                <label class="file-chip variant"><input type="checkbox" data-file="106_sec.txt"><span>106_sec.txt</span></label>
+                <label class="file-chip variant"><input type="checkbox" data-file="1022m_106.txt"><span>1022m_106.txt</span></label>
+              </div>
+            </div>
+
+            <!-- Data Environment -->
+            <div class="env-group" data-env="data">
+              <div class="env-head">
+                <button class="env-toggle" type="button" data-env-toggle="data">
+                  <span class="env-caret">▸</span>
+                  <span>Data Environment</span>
+                </button>
+                <button class="ghost-btn" type="button" data-env-batch="data">Select All</button>
+              </div>
+              <div class="env-body" hidden>
+                <label class="file-chip"><input type="checkbox" data-file="2100.txt"><span>2100.txt</span></label>
+                <label class="file-chip"><input type="checkbox" data-file="2300.txt"><span>2300.txt</span></label>
+                <label class="file-chip"><input type="checkbox" data-file="2400.txt"><span>2400.txt</span></label>
+                <label class="file-chip"><input type="checkbox" data-file="2507.txt"><span>2507.txt</span></label>
+                <label class="file-chip"><input type="checkbox" data-file="2714.txt"><span>2714.txt</span></label>
+                <label class="file-chip"><input type="checkbox" data-file="2120.txt"><span>2120.txt</span></label>
+                <label class="file-chip"><input type="checkbox" data-file="vdp88.txt"><span>vdp88.txt</span></label>
+              </div>
+            </div>
+
+            <!-- CES | PTP Environment -->
+            <div class="env-group" data-env="ces-ptp">
+              <div class="env-head">
+                <button class="env-toggle" type="button" data-env-toggle="ces-ptp">
+                  <span class="env-caret">▸</span>
+                  <span>CES | PTP Environment</span>
+                </button>
+                <button class="ghost-btn" type="button" data-env-batch="ces-ptp">Select All</button>
+              </div>
+              <div class="env-body" hidden>
+                <label class="file-chip"><input type="checkbox" data-file="CES.txt"><span>CES.txt</span></label>
+                <label class="file-chip"><input type="checkbox" data-file="PTP1588.txt"><span>PTP1588.txt</span></label>
+                <label class="file-chip"><input type="checkbox" data-file="CES(10).txt"><span>CES(10).txt</span></label>
+                <label class="file-chip"><input type="checkbox" data-file="PTP1588(10).txt"><span>PTP1588(10).txt</span></label>
+                <label class="file-chip"><input type="checkbox" data-file="PTP1588_2104.txt"><span>PTP1588_2104.txt</span></label>
+              </div>
+            </div>
+          </div>
+
+          <!-- Custom Filename Row -->
+          <div class="custom-file-row">
+            <input id="customFileName" class="field-input mono" style="flex:1" type="text" maxlength="50"
+                   placeholder="自定义文件名（如 108，自动补齐 .txt，上限 50 字符）" autocomplete="off">
+            <button id="btnAddCustomFile" class="secondary-btn" type="button" disabled>Add File</button>
+          </div>
+
+          <!-- Selected Files Summary -->
+          <div class="selected-files-bar">
+            <div class="selected-files-top">
+              <span>Selected Files: <strong id="selectedFilesCount" class="mono tabular">0</strong></span>
+              <button id="btnClearAllFiles" class="micro-link" type="button" hidden>Clear All</button>
+            </div>
+            <div id="selectedFilesPills" class="selected-files-pills"></div>
+          </div>
+        </section>
+      </div>
+    </div>
+
+    <!-- Floating Bottom Composer (Selector Rules OR TXT Extra RF Argument!) -->
+    <section id="composerDock" class="composer-dock" aria-label="规则与附加参数输入框">
+      <div id="composerHint" class="composer-hint" hidden></div>
+
+      <div id="composerBox" class="composer-box">
+        <div id="autocompleteMenu" class="autocomplete-menu" hidden></div>
+
+        <div id="composerTokensFlow" class="composer-tokens-flow">
+          <input id="composerInput" class="composer-input" type="text"
+                 placeholder="输入 Tag、RF 表达式（如 ci_nightANDBGP）或 --exclude / --suite 参数，回车添加…"
+                 autocomplete="off" spellcheck="false">
+        </div>
+
+        <div class="composer-footer">
+          <div id="composerPresets" class="composer-presets"></div>
+
+          <div class="composer-status-right">
+            <button id="btnClearComposer" class="preset-pill" type="button" hidden>清空</button>
+            <button id="liveHitPill" class="live-hit-pill tabular" type="button" title="点击定位右侧命中明细（已自动扣除流水线默认跳过的 debug 用例）">
+              <span class="hit-dot"></span>
+              <span><strong id="liveHitNumber">0</strong> 用例</span>
+            </button>
+            <button id="btnComposerSubmit" class="composer-submit-btn" type="button" disabled title="回车添加 (Enter)">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8">
+                <path d="M12.5 4v5.5H4M6.5 7L3.5 9.5 6.5 12"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ==================== 3. RIGHT ARTIFACT PANEL ==================== -->
+  <aside id="rightArtifact" class="right-artifact" aria-label="产出与生成面板">
+    <div class="artifact-header">
+      <span id="artifactHeaderTitle" class="artifact-title">产出</span>
+      <div style="display:flex;align-items:center;gap:6px">
+        <div id="outputFmtSwitch" class="seg-switch" role="tablist">
+          <button class="seg-btn active" type="button" data-fmt="txt">TXT args</button>
+          <button class="seg-btn" type="button" data-fmt="cli">RF CLI</button>
+        </div>
+        <span id="txtPreviewStatusBadge" class="mono" style="font-size:12px;color:var(--ink-3)" hidden>Fill in ftp_path</span>
+        <button id="btnCloseRight" class="icon-btn" type="button" title="收起右侧面板">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 3.5L10.5 8 6 12.5"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="artifact-code-section">
+      <pre id="artifactCodeBox" class="code-block"></pre>
+      <div id="artifactStatsLine" class="artifact-stats-line tabular"></div>
+
+      <!-- CTA Row in Selector Mode -->
+      <div id="selectorCtaRow" class="artifact-cta-row">
+        <button id="btnCopyOutput" class="primary-btn" type="button" style="flex:1">复制参数</button>
+        <button id="btnSaveOrUpdateCfg" class="secondary-btn" type="button">保存配置</button>
+        <button id="btnSendToTxt" class="secondary-btn" type="button" title="携带当前规则切换到 TXT 生成器">→ TXT</button>
+      </div>
+
+      <!-- Copy Row in TXT Mode -->
+      <div id="txtCopyRow" class="artifact-cta-row" hidden>
+        <button id="btnCopyYaml" class="secondary-btn" type="button" style="width:100%" disabled>Copy YAML Preview</button>
+      </div>
+    </div>
+
+    <!-- Bottom Half A: Matched Cases Inspector (Selector Mode) -->
+    <div id="matchedInspector" class="matched-inspector">
+      <div class="inspector-head">
+        <span style="font-size:12px;font-weight:600;color:var(--ink-2)">命中明细</span>
+        <span id="matchedSubSummary" class="mono tabular" style="font-size:12px;color:var(--ink-3)">0 条</span>
+      </div>
+      <input id="matchedFilterInput" class="inspector-filter" type="text" placeholder="筛选命中的 Suite / 文件 / 用例…" autocomplete="off">
+      <div id="matchedListContainer" class="matched-list"></div>
+    </div>
+
+    <!-- Bottom Half B: Save Destination & Generate TXT Files (TXT Mode) -->
+    <div id="txtRightControls" class="txt-right-controls" hidden>
+      <div>
+        <div class="field-label" style="margin-bottom:6px">Save Destination（保存方式）</div>
+        <label class="dest-card">
+          <input type="radio" name="saveLocation" value="server" checked>
+          <div>
+            <div class="dest-title">Save to Server</div>
+            <div class="dest-sub">...\Version to V&amp;V\AT</div>
+          </div>
+        </label>
+        <label class="dest-card">
+          <input type="radio" name="saveLocation" value="local">
+          <div>
+            <div class="dest-title">Download Local</div>
+            <div class="dest-sub">浏览器本地下载目录</div>
+          </div>
+        </label>
+      </div>
+
+      <div style="margin-top:auto;display:flex;flex-direction:column;gap:8px">
+        <button id="btnGenerateTxtFiles" class="primary-btn" type="button" style="height:36px;font-size:13px" disabled>
+          Generate TXT Files
+        </button>
+        <div id="txtGenerateHint" class="gen-hint-text">
+          请填写 ftp_path 并至少选择一个目标 .txt 文件。
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Contextual Popover -->
+  <div id="contextPopover" class="context-popover" hidden></div>
+
+  <!-- Ctrl+K Fuzzy Tag Command Palette -->
+  <div id="paletteBackdrop" class="modal-backdrop" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-label="Tag 命令面板">
+      <div class="palette-input-row">
+        <span class="mono" style="color:var(--ink-3)">#</span>
+        <input id="paletteInput" class="palette-input mono" type="text" placeholder="搜索全部 456 个 Tag（精确同名优先，如 EVPN、BGP、lsp11…）" autocomplete="off">
+        <button id="btnClosePalette" class="icon-btn" type="button">×</button>
+      </div>
+      <div id="paletteList" class="palette-list"></div>
+      <div class="palette-foot">
+        <span><kbd class="mono">Enter</kbd> 加入 --include · <kbd class="mono">Shift+Enter</kbd> 加入 --exclude</span>
+        <span><kbd class="mono">Alt+C</kbd> ci_nightAND · <kbd class="mono">Alt+R</kbd> regressionAND</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Generic Dialog Modal (Save / Update / History / Manage Import-Export / Batch Result / Manual Copy) -->
+  <div id="dialogBackdrop" class="modal-backdrop" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true">
+      <div class="dialog-head">
+        <span id="dialogTitle">配置</span>
+        <button id="btnCloseDialog" class="icon-btn" type="button">×</button>
+      </div>
+      <div id="dialogBody" class="dialog-body"></div>
+      <div id="dialogFoot" class="dialog-foot"></div>
+    </div>
+  </div>
+
+  <!-- Hidden File Inputs for JSON Config Import / Replace -->
+  <input id="importAllInput" type="file" accept=".json" hidden>
+  <input id="importSingleInput" type="file" accept=".json" hidden>
+  <input id="importReplaceInput" type="file" accept=".json" hidden>
+
+  <div id="toastWrap" class="toast-wrap"></div>
+</div>
+
+<!-- Real Snapshot Data Block -->
+<!-- 设计参考原型：数据从仓库 data/suite-tags.js 读取。仅供对照，不部署、正式代码不得引用本文件。 -->
+<script src="../../data/suite-tags.js"></script>
+<script id="suite-tag-data" type="application/json">{}</script>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ==========================================================================
+     1. Robot Framework Tag & Suite Simulation Engine + v1/v2 Config Normalizer
+     ========================================================================== */
+  const TAXONOMY = {
+    testLevels: [
+      { key: 'ci_night', label: 'CI Night', shortLabel: 'CI' },
+      { key: 'regression', label: 'Regression', shortLabel: 'Reg' }
+    ],
+    teamTags: ['data1', 'data2'],
+    debugTags: ['debug'],
+    vdpSpecialTags: ['VDP_CI'],
+    envConstraintTags: [
+      'VDP_NA', 'VDP_TBD', 'not_trex', 'not_ixia', 'not_spt',
+      'not2714', '1022m-notrun', 'not_fix', '2NE', '4NE', '3NE'
+    ],
+    mutedTags: [
+      'sanity', 'sanity1', 'ci_night2', 'my_test',
+      'fufu', 'pass', 'fail', 'ai_suite'
+    ],
+    ownerPrefix: 'owner:',
+    suiteAllSuffix: '_all'
+  };
+
+  function normalizeRF(str) {
+    return String(str || '').toLowerCase().replace(/[\s_]+/g, '');
+  }
+
+  function wildcardToRegExp(normPattern) {
+    const escaped = normPattern.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+    return new RegExp('^' + escaped.replace(/\*/g, '.*').replace(/\?/g, '.') + '$');
+  }
+
+  function matchSingleTag(token, normTagSet) {
+    const normToken = normalizeRF(token);
+    if (!normToken) return false;
+    if (!normToken.includes('*') && !normToken.includes('?')) return normTagSet.has(normToken);
+    const re = wildcardToRegExp(normToken);
+    for (const t of normTagSet) { if (re.test(t)) return true; }
+    return false;
+  }
+
+  function matchAndExpr(expr, normTagSet) {
+    const parts = expr.split(/AND|&/).map(s => s.trim()).filter(Boolean);
+    return parts.length > 0 && parts.every(part => matchSingleTag(part, normTagSet));
+  }
+
+  function matchTagPattern(pattern, normTagSet) {
+    const raw = String(pattern || '').trim();
+    if (!raw) return false;
+    for (const branch of raw.split('OR')) {
+      const trimmed = branch.trim();
+      if (!trimmed) continue;
+      if (trimmed.includes('NOT')) {
+        const notParts = trimmed.split('NOT');
+        const positive = notParts[0].trim();
+        const negatives = notParts.slice(1).map(s => s.trim()).filter(Boolean);
+        if (positive && !matchAndExpr(positive, normTagSet)) continue;
+        if (!negatives.some(neg => matchAndExpr(neg, normTagSet))) return true;
+      } else if (matchAndExpr(trimmed, normTagSet)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function toRFSuiteSegment(name) {
+    return String(name || '').replace(/\.robot$/i, '').replace(/^\d+__/, '');
+  }
+
+  function matchSuitePattern(pattern, suiteSegments) {
+    const raw = String(pattern || '').trim();
+    if (!raw) return false;
+    const patParts = raw.split('.').map(p => normalizeRF(toRFSuiteSegment(p)));
+    const segNorms = suiteSegments.map(s => normalizeRF(toRFSuiteSegment(s)));
+    if (patParts.length > segNorms.length) {
+      return wildcardToRegExp(patParts.join('.')).test(segNorms.join('.'));
+    }
+    for (let end = patParts.length; end <= segNorms.length; end++) {
+      const start = end - patParts.length;
+      let ok = true;
+      for (let k = 0; k < patParts.length; k++) {
+        if (!wildcardToRegExp(patParts[k]).test(segNorms[start + k])) { ok = false; break; }
+      }
+      if (ok) return true;
+    }
+    return false;
+  }
+
+  function matchTestPattern(pattern, testCase) {
+    const raw = String(pattern || '').trim();
+    if (!raw) return false;
+    const normCase = normalizeRF(testCase.name);
+    if (!raw.includes('.')) return wildcardToRegExp(normalizeRF(raw)).test(normCase);
+    const parts = raw.split('.');
+    const testPat = normalizeRF(parts[parts.length - 1]);
+    const suitePat = parts.slice(0, -1).join('.');
+    return wildcardToRegExp(testPat).test(normCase) && matchSuitePattern(suitePat, testCase.suiteSegments);
+  }
+
+  const COMPILED_TAX = {
+    levelKeys: new Set(TAXONOMY.testLevels.map(l => normalizeRF(l.key))),
+    teamKeys: new Set(TAXONOMY.teamTags.map(normalizeRF)),
+    debugKeys: new Set(TAXONOMY.debugTags.map(normalizeRF)),
+    vdpKeys: new Set(TAXONOMY.vdpSpecialTags.map(normalizeRF)),
+    envKeys: new Set(TAXONOMY.envConstraintTags.map(normalizeRF)),
+    mutedKeys: new Set(TAXONOMY.mutedTags.map(normalizeRF)),
+    ownerPrefix: TAXONOMY.ownerPrefix.toLowerCase(),
+    suiteAllSuffix: TAXONOMY.suiteAllSuffix.toLowerCase()
+  };
+
+  function classifyTag(tag) {
+    const lower = String(tag || '').trim().toLowerCase();
+    const norm = normalizeRF(tag);
+    if (lower.startsWith(COMPILED_TAX.ownerPrefix)) return 'owner';
+    if (COMPILED_TAX.levelKeys.has(norm)) return 'level';
+    if (COMPILED_TAX.teamKeys.has(norm)) return 'team';
+    if (COMPILED_TAX.debugKeys.has(norm)) return 'debug';
+    if (COMPILED_TAX.vdpKeys.has(norm)) return 'vdp';
+    if (COMPILED_TAX.envKeys.has(norm)) return 'env';
+    if (COMPILED_TAX.mutedKeys.has(norm)) return 'muted';
+    if (lower.endsWith(COMPILED_TAX.suiteAllSuffix)) return 'suite_all';
+    return 'feature';
+  }
+
+  function extractOwnerName(tag) {
+    return String(tag || '').slice(TAXONOMY.ownerPrefix.length).trim();
+  }
+
+  function ownerInitials(name) {
+    const clean = String(name || '').trim();
+    if (!clean) return '?';
+    const parts = clean.split(/[\s_-]+/).filter(Boolean);
+    if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+    const caps = clean.match(/[A-Z]/g);
+    if (caps && caps.length >= 2) return (caps[0] + caps[1]).toUpperCase();
+    return clean.slice(0, 2).toUpperCase();
+  }
+
+  /** Fix #1: Exact-Match-First Tag Sorter (so EVPN beats EVPN_all on "EVPN") */
+  function compareTagEntriesByQuery(a, b, rawQuery) {
+    const qLow = String(rawQuery || '').trim().toLowerCase();
+    const qNorm = normalizeRF(qLow);
+    if (qLow) {
+      const aExact = (a.display.toLowerCase() === qLow || a.norm === qNorm) ? 0 : 1;
+      const bExact = (b.display.toLowerCase() === qLow || b.norm === qNorm) ? 0 : 1;
+      if (aExact !== bExact) return aExact - bExact;
+
+      const aStarts = a.display.toLowerCase().startsWith(qLow) ? 0 : 1;
+      const bStarts = b.display.toLowerCase().startsWith(qLow) ? 0 : 1;
+      if (aStarts !== bStarts) return aStarts - bStarts;
+    }
+    return b.runnableCases - a.runnableCases || a.display.localeCompare(b.display);
+  }
+
+  function parseCustomArgLine(line) {
+    const trimmed = String(line || '').trim();
+    if (!trimmed) return null;
+    const m = trimmed.match(/^(--include|-i|--exclude|-e|--suite|-s|--test|-t)\s+(.+)$/i);
+    if (!m) return { flag: 'other', raw: trimmed, value: trimmed };
+    const f = m[1].toLowerCase();
+    let val = m[2].trim();
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+      val = val.slice(1, -1);
+    }
+    if (f === '--include' || f === '-i') return { flag: 'include', value: val, raw: `--include ${val}` };
+    if (f === '--exclude' || f === '-e') return { flag: 'exclude', value: val, raw: `--exclude ${val}` };
+    if (f === '--suite' || f === '-s') return { flag: 'suite', value: val, raw: `--suite ${val}` };
+    if (f === '--test' || f === '-t') return { flag: 'test', value: val, raw: `--test ${val}` };
+    return { flag: 'other', raw: trimmed, value: val };
+  }
+
+  function parseComposerInput(rawText, forTxtExtra) {
+    const trimmed = String(rawText || '').trim();
+    if (!trimmed) return null;
+    const p = parseCustomArgLine(trimmed);
+    if (forTxtExtra) {
+      // In TXT mode Extra RF Argument: bare tag/expr defaults to --include <expr>, flags stay as canonical RF arg
+      if (trimmed.startsWith('-')) return p ? p.raw : trimmed;
+      return `--include ${trimmed}`;
+    }
+    if (!p) return null;
+    if (p.flag === 'include') return { bucket: 'includes', value: p.value };
+    if (p.flag === 'exclude') return { bucket: 'excludes', value: p.value };
+    if (p.flag === 'suite') return { bucket: 'suites', value: p.value };
+    if (p.flag === 'test') return { bucket: 'tests', value: p.value };
+    if (trimmed.startsWith('-')) return { bucket: 'customArgs', value: trimmed };
+    return { bucket: 'includes', value: trimmed };
+  }
+
+  function rulesToArgs(rules) {
+    const r = rules || {};
+    const out = [];
+    const seen = new Set();
+    const push = (s) => {
+      const clean = String(s || '').trim();
+      if (clean && !seen.has(clean)) { seen.add(clean); out.push(clean); }
+    };
+    (r.includes || []).forEach(v => push(`--include ${v}`));
+    (r.excludes || []).forEach(v => push(`--exclude ${v}`));
+    (r.suites || []).forEach(v => push(`--suite ${v}`));
+    (r.tests || []).forEach(v => push(`--test ${v}`));
+    (r.customArgs || []).forEach(v => push(v));
+    return out;
+  }
+
+  /** Fix #4: Full v1 & v2 Configuration Compatibility Normalizer */
+  function normalizeConfig(config) {
+    if (!config) return null;
+    if (config.rules || Array.isArray(config.args)) {
+      const rules = Object.assign(
+        { includes: [], excludes: [], suites: [], tests: [], customArgs: [] },
+        config.rules || {}
+      );
+      if (!config.rules && Array.isArray(config.args)) {
+        config.args.forEach(line => {
+          const p = parseCustomArgLine(line);
+          if (!p) return;
+          if (p.flag === 'include') rules.includes.push(p.value);
+          else if (p.flag === 'exclude') rules.excludes.push(p.value);
+          else if (p.flag === 'suite') rules.suites.push(p.value);
+          else if (p.flag === 'test') rules.tests.push(p.value);
+          else rules.customArgs.push(p.raw);
+        });
+      }
+      const args = Array.isArray(config.args) && config.args.length ? config.args : rulesToArgs(rules);
+      return Object.assign({}, config, {
+        schemaVersion: config.schemaVersion || 2,
+        description: config.description ?? config.desc ?? '',
+        rules,
+        args
+      });
+    }
+    // Legacy v1 ({ tests: [{ featureName, testType }] })
+    const includes = [];
+    const seen = new Set();
+    (config.tests || []).forEach(t => {
+      if (!t || !t.featureName) return;
+      const expr = t.testType ? `${t.testType}AND${t.featureName}` : t.featureName;
+      if (!seen.has(expr)) { seen.add(expr); includes.push(expr); }
+    });
+    const rules = { includes, excludes: [], suites: [], tests: [], customArgs: [] };
+    return Object.assign({}, config, {
+      schemaVersion: 1,
+      description: config.description ?? config.desc ?? '',
+      rules,
+      args: rulesToArgs(rules)
+    });
+  }
+
+  function buildModel(rawData) {
+    const pool = (rawData.p || '').split('\n');
+    const rootName = rawData.source || 'test_suite';
+    const rootForceTags = Array.isArray(rawData.r) ? rawData.r.map(i => pool[i]) : [];
+    const nodesById = new Map();
+    const allCases = [];
+    const allFiles = [];
+    const tagIndex = new Map();
+    const ownerIndex = new Map();
+
+    function registerTag(tag, topSuiteName, isCase, isRunnable) {
+      const norm = normalizeRF(tag);
+      const cat = classifyTag(tag);
+      let entry = tagIndex.get(norm);
+      if (!entry) {
+        entry = { norm, display: tag, category: cat, totalCases: 0, runnableCases: 0, topSuites: new Map() };
+        tagIndex.set(norm, entry);
+      } else if (cat === 'team' && tag === tag.toLowerCase()) {
+        entry.display = tag;
+      }
+      if (isCase) {
+        entry.totalCases += 1;
+        if (isRunnable) entry.runnableCases += 1;
+        entry.topSuites.set(topSuiteName, (entry.topSuites.get(topSuiteName) || 0) + 1);
+      }
+    }
+
+    function unionTags(a, b) {
+      const seen = new Set();
+      const out = [];
+      for (const list of [a, b]) {
+        for (const t of list) {
+          const k = normalizeRF(t);
+          if (!seen.has(k)) { seen.add(k); out.push(t); }
+        }
+      }
+      return out;
+    }
+
+    function decode(ids) { return Array.isArray(ids) ? ids.map(i => pool[i]) : []; }
+
+    function buildNode(raw, pathId, depth, inherited, parentSegs, topSuite, parentId) {
+      const name = pool[raw[0]];
+      const ownTags = decode(raw[1]);
+      const isFile = raw.length >= 4;
+      const curTop = topSuite || name;
+      const segs = parentSegs.concat([name]);
+      const effTags = unionTags(inherited, ownTags);
+
+      ownTags.forEach(t => registerTag(t, curTop, false, false));
+
+      const ownFeatureTags = ownTags.filter(t => {
+        const c = classifyTag(t);
+        return c === 'feature' || c === 'suite_all';
+      });
+      const ownOwnerTags = ownTags.filter(t => classifyTag(t) === 'owner');
+      const hasOwnDebug = ownTags.some(t => classifyTag(t) === 'debug');
+
+      const node = {
+        id: pathId,
+        parentId: parentId || null,
+        type: isFile ? 'file' : (depth === 0 ? 'suite' : 'subsuite'),
+        depth,
+        name,
+        suiteSegments: segs,
+        rfFullPath: segs.map(toRFSuiteSegment).join('.'),
+        topSuiteName: curTop,
+        ownTags,
+        ownFeatureTags,
+        ownOwnerTags,
+        hasOwnDebug,
+        defaultTags: isFile && raw.length >= 5 ? decode(raw[4]) : [],
+        effectiveTags: effTags,
+        children: [],
+        totalCases: 0,
+        debugCases: 0,
+        runnableCases: 0,
+        ciCount: 0,
+        regCount: 0,
+        teams: new Set(),
+        owners: new Set(),
+        hasUnassignedTeam: false
+      };
+      nodesById.set(pathId, node);
+
+      if (isFile) {
+        allFiles.push(node);
+        (raw[2] || []).forEach((rc, ci) => {
+          const cId = `${pathId}.${ci}`;
+          const cName = pool[rc[0]];
+          const cOwn = decode(rc[1]);
+          const cLine = rc[2];
+          const applied = cOwn.length ? cOwn : node.defaultTags;
+          const cEff = unionTags(effTags, applied);
+          const cNormSet = new Set(cEff.map(normalizeRF));
+
+          const isDebug = cNormSet.has('debug');
+          const isRunnable = !isDebug;
+          const hasCi = cNormSet.has('cinight');
+          const hasReg = cNormSet.has('regression');
+
+          const caseTeams = [];
+          COMPILED_TAX.teamKeys.forEach(tk => { if (cNormSet.has(tk)) caseTeams.push(tk); });
+
+          const caseOwners = [];
+          cEff.forEach(t => {
+            registerTag(t, curTop, true, isRunnable);
+            if (classifyTag(t) === 'owner') {
+              const disp = extractOwnerName(t);
+              const ok = normalizeRF(disp);
+              if (ok) {
+                let oe = ownerIndex.get(ok);
+                if (!oe) { oe = { key: ok, display: disp, caseCount: 0 }; ownerIndex.set(ok, oe); }
+                oe.caseCount += 1;
+                caseOwners.push(ok);
+              }
+            }
+          });
+
+          const caseNode = {
+            id: cId,
+            parentId: pathId,
+            type: 'case',
+            depth: depth + 1,
+            name: cName,
+            line: cLine,
+            fileName: name,
+            fileId: pathId,
+            topSuiteName: curTop,
+            suiteSegments: segs,
+            ownTags: cOwn,
+            ownOwnerTags: cOwn.filter(t => classifyTag(t) === 'owner'),
+            effectiveTags: cEff,
+            effectiveNormSet: cNormSet,
+            isDebug,
+            isRunnable,
+            hasCi,
+            hasReg,
+            teams: caseTeams,
+            owners: caseOwners
+          };
+          node.children.push(caseNode);
+          nodesById.set(cId, caseNode);
+          allCases.push(caseNode);
+
+          node.totalCases += 1;
+          if (isDebug) node.debugCases += 1;
+          else node.runnableCases += 1;
+          if (hasCi && isRunnable) node.ciCount += 1;
+          if (hasReg && isRunnable) node.regCount += 1;
+          if (caseTeams.length === 0) node.hasUnassignedTeam = true;
+          caseTeams.forEach(tk => node.teams.add(tk));
+          caseOwners.forEach(ok => node.owners.add(ok));
+        });
+      } else {
+        (raw[2] || []).forEach((ch, idx) => {
+          const child = buildNode(ch, `${pathId}.${idx}`, depth + 1, effTags, segs, curTop, pathId);
+          node.children.push(child);
+          node.totalCases += child.totalCases;
+          node.debugCases += child.debugCases;
+          node.runnableCases += child.runnableCases;
+          node.ciCount += child.ciCount;
+          node.regCount += child.regCount;
+          if (child.hasUnassignedTeam) node.hasUnassignedTeam = true;
+          child.teams.forEach(tk => node.teams.add(tk));
+          child.owners.forEach(ok => node.owners.add(ok));
+        });
+      }
+      return node;
+    }
+
+    const rootNodes = (rawData.t || []).map((rn, idx) =>
+      buildNode(rn, String(idx), 0, rootForceTags, [rootName], null, null)
+    );
+    const owners = Array.from(ownerIndex.values()).sort((a, b) =>
+      a.display.localeCompare(b.display, 'en', { sensitivity: 'base' })
+    );
+
+    return {
+      generated: rawData.generated || '',
+      source: rootName,
+      rootNodes,
+      nodesById,
+      allFiles,
+      allCases,
+      tagIndex,
+      owners,
+      stats: {
+        suites: rootNodes.length,
+        files: allFiles.length,
+        cases: allCases.length,
+        debugCases: allCases.filter(c => c.isDebug).length,
+        runnableCases: allCases.filter(c => c.isRunnable).length,
+        uniqueTags: tagIndex.size
+      }
+    };
+  }
+
+  function evaluateRules(model, rules) {
+    const includes = [...(rules.includes || [])];
+    const excludes = [...(rules.excludes || [])];
+    const suites = [...(rules.suites || [])];
+    const tests = [...(rules.tests || [])];
+
+    (rules.customArgs || []).forEach(line => {
+      const p = parseCustomArgLine(line);
+      if (!p) return;
+      if (p.flag === 'include') includes.push(p.value);
+      else if (p.flag === 'exclude') excludes.push(p.value);
+      else if (p.flag === 'suite') suites.push(p.value);
+      else if (p.flag === 'test') tests.push(p.value);
+    });
+
+    const hasPositiveFilter = includes.length > 0 || suites.length > 0 || tests.length > 0;
+    const hasAnyFilter = hasPositiveFilter || excludes.length > 0;
+    const explicitlyIncludesDebug = includes.some(expr => /(^|AND|OR|&)debug($|AND|OR|&)/i.test(expr.replace(/[\s_]+/g, '')));
+    const effectiveExcludeDebug = !explicitlyIncludesDebug;
+    const excludesWithoutDebug = excludes.filter(e => normalizeRF(e) !== 'debug');
+
+    const matchedCases = [];
+    const matchedFileIds = new Set();
+    const matchedAncestorIds = new Set();
+    const suiteMap = new Map();
+    const includeStats = includes.map(expr => ({ expr, count: 0 }));
+    let excludedByDebugCount = 0;
+
+    if (hasAnyFilter) {
+      for (const c of model.allCases) {
+        if (suites.length > 0 && !suites.some(sp => matchSuitePattern(sp, c.suiteSegments))) continue;
+        if (tests.length > 0 && !tests.some(tp => matchTestPattern(tp, c))) continue;
+
+        const excludedExplicit = excludes.some(ep => matchTagPattern(ep, c.effectiveNormSet));
+        const skippedByDebug = effectiveExcludeDebug && c.isDebug;
+        if (excludedExplicit || skippedByDebug) {
+          if (skippedByDebug) {
+            const excOther = excludesWithoutDebug.some(ep => matchTagPattern(ep, c.effectiveNormSet));
+            const incOk = includes.length === 0 || includes.some(ip => matchTagPattern(ip, c.effectiveNormSet));
+            if (!excOther && incOk) excludedByDebugCount += 1;
+          }
+          continue;
+        }
+
+        if (includes.length > 0) {
+          let anyInc = false;
+          for (let i = 0; i < includes.length; i++) {
+            if (matchTagPattern(includes[i], c.effectiveNormSet)) {
+              anyInc = true;
+              includeStats[i].count += 1;
+            }
+          }
+          if (!anyInc) continue;
+        }
+
+        matchedCases.push(c);
+        matchedFileIds.add(c.fileId);
+        let pid = c.fileId;
+        while (pid) {
+          matchedAncestorIds.add(pid);
+          const pn = model.nodesById.get(pid);
+          pid = pn ? pn.parentId : null;
+        }
+        suiteMap.set(c.topSuiteName, (suiteMap.get(c.topSuiteName) || 0) + 1);
+      }
+    }
+
+    const hints = [];
+    if (suites.length > 0 && includes.length > 0) {
+      hints.push({ warn: false, text: '同时包含 --suite 与 --include：Robot Framework 运行时对两者取交集。' });
+    }
+    if (hasPositiveFilter && matchedCases.length === 0) {
+      hints.push({ warn: true, text: '当前规则命中 0 条可执行用例，请核对 Tag 组合或 --suite 范围。' });
+    } else {
+      const zeroExprs = includeStats.filter(s => s.count === 0).map(s => s.expr);
+      if (zeroExprs.length > 0) {
+        hints.push({ warn: true, text: `规则命中 0 条可执行用例：${zeroExprs.join(' , ')}` });
+      }
+    }
+
+    return {
+      hasAnyFilter,
+      hasPositiveFilter,
+      matchedCases,
+      matchedCount: matchedCases.length,
+      matchedFilesCount: matchedFileIds.size,
+      matchedSuitesCount: suiteMap.size,
+      matchedFileIds,
+      matchedAncestorIds,
+      excludedByDebugCount,
+      includeStats,
+      hints
+    };
+  }
+
+  function formatCliArg(line) {
+    const m = String(line || '').trim().match(/^(-{1,2}[A-Za-z0-9_-]+)\s+(.+)$/);
+    if (!m) return line;
+    const flag = m[1];
+    const val = m[2].trim();
+    if (/[\s&|*?<>]/.test(val) && !((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'")))) {
+      return `${flag} "${val.replace(/"/g, '\\"')}"`;
+    }
+    return `${flag} ${val}`;
+  }
+
+  function formatFileSize(bytes) {
+    if (bytes < 1024) return `${bytes} B`;
+    return `${(bytes / 1024).toFixed(1)} KB`;
+  }
+
+  /* ==========================================================================
+     2. DOM Helpers & Seed Configs (Including a v1 Legacy Config for Testing!)
+     ========================================================================== */
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const STORAGE_CFG_KEY = 'tagSelectorComposerDemo_v2';
+  const STORAGE_PIN_KEY = 'tagSelectorComposerPins_v2';
+  const STORAGE_HIDE_HINT_KEY = 'tagSelectorHideShortcutHint_v1';
+  const DRAFT_ID = '__unsaved_draft__';
+
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text != null) node.textContent = text;
+    return node;
+  }
+
+  function chevronSvg(expanded) {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('width', '12');
+    svg.setAttribute('height', '12');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '1.8');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    const p = document.createElementNS(SVG_NS, 'path');
+    p.setAttribute('d', expanded ? 'M4 6l4 4 4-4' : 'M6 4l4 4-4 4');
+    svg.appendChild(p);
+    return svg;
+  }
+
+  const SEED_RAW_CONFIGS = [
+    {
+      id: 'cfg-nightly-acl-bfd',
+      name: 'nightly-l2acl-bfd',
+      description: 'ACL 与 BFD 每日夜间 CI 主干门禁',
+      updatedAt: '2026-11-26T09:30:00Z',
+      rules: { includes: ['ci_nightANDL2ACL', 'ci_nightANDBFD_all'], excludes: [], suites: [], tests: [], customArgs: [] },
+      modificationHistory: [{ timestamp: '2026-11-26T09:30:00Z', modifier: 'Richard', reason: '初始化 ACL + BFD 夜间门禁规则', addedArgs: ['--include ci_nightANDL2ACL', '--include ci_nightANDBFD_all'], removedArgs: [] }]
+    },
+    {
+      id: 'cfg-bgp-evpn-ci',
+      name: 'bgp-evpn-ci',
+      description: '路由与 EVPN 核心协议夜间集',
+      updatedAt: '2026-11-25T18:15:00Z',
+      rules: { includes: ['ci_nightANDBGP', 'ci_nightANDEVPN'], excludes: [], suites: [], tests: [], customArgs: [] },
+      modificationHistory: [{ timestamp: '2026-11-25T18:15:00Z', modifier: 'WenXia', reason: '合并 BGP 与 EVPN CI 标签', addedArgs: ['--include ci_nightANDBGP', '--include ci_nightANDEVPN'], removedArgs: [] }]
+    },
+    {
+      id: 'cfg-tp-lsp11',
+      name: 'tp-lsp11-data1',
+      description: '35_TP_Tunnel 下文件级 lsp11 专项验证',
+      updatedAt: '2026-11-25T14:20:00Z',
+      rules: { includes: ['regressionANDlsp11'], excludes: [], suites: [], tests: [], customArgs: [] },
+      modificationHistory: [{ timestamp: '2026-11-25T14:20:00Z', modifier: 'ZhaoGaoLei', reason: '挑选打了 lsp11 的子套件回归', addedArgs: ['--include regressionANDlsp11'], removedArgs: [] }]
+    },
+    {
+      id: 'cfg-legacy-v1-sample',
+      name: 'legacy-evpn-v1',
+      description: '旧版 v1 格式配置自动兼容示例',
+      updatedAt: '2026-11-20T10:00:00Z',
+      tests: [{ featureName: 'VDP_CI', testType: '' }, { featureName: 'IP_Ping', testType: 'ci_night' }]
+    }
+  ];
+
+  const SEED_PINS = ['cfg-nightly-acl-bfd', 'cfg-bgp-evpn-ci'];
+
+  const QUICK_PRESETS = [
+    { label: '+ VDP_CI', expr: 'VDP_CI' },
+    { label: '+ ci_night&data1', expr: 'ci_nightANDdata1' },
+    { label: '+ ci_night&data2', expr: 'ci_nightANDdata2' },
+    { label: '+ regression&data1', expr: 'regressionANDdata1' }
+  ];
+
+  /* ==========================================================================
+     3. Complete Composer Workbench Controller
+     ========================================================================== */
+  class ComposerWorkbench {
+    constructor() {
+      const parsed = window.SUITE_TAG_DATA || JSON.parse(document.getElementById('suite-tag-data').textContent || '{}');
+      this.model = buildModel(parsed);
+
+      this.shellMode = 'selector'; // 'selector' | 'txt' | 'tree'
+      this.dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+
+      // Explorer State
+      this.teamFilter = 'all';
+      this.ownerFilter = '';
+      this.searchTerm = '';
+      this.showMutedTags = false;
+      this.expandedIds = new Set();
+      this.focusedNodeId = null;
+
+      if (this.model.rootNodes.length > 0) {
+        const acl = this.model.rootNodes.find(n => n.name.includes('09_ACL')) || this.model.rootNodes[0];
+        if (acl) this.expandedIds.add(acl.id);
+        const mpls = this.model.rootNodes.find(n => n.name.includes('02_IP_MPLS_Service'));
+        if (mpls) this.expandedIds.add(mpls.id);
+      }
+
+      // Configs, Pins, Sort & Pagination State
+      this.configs = this._loadConfigs();
+      this.pinnedIds = this._loadPins();
+      this.cfgSearch = '';
+      this.cfgSortBy = 'updatedAt';
+      this.cfgSortOrder = 'desc';
+      this.cfgPage = 1;
+      this.cfgPerPage = 7;
+      this.pendingReplaceId = null;
+
+      this.activeConfigId = this.configs[0] ? this.configs[0].id : null;
+      this.rules = this.configs[0]
+        ? JSON.parse(JSON.stringify(this.configs[0].rules))
+        : { includes: [], excludes: [], suites: [], tests: [], customArgs: [] };
+
+      // TXT Generator State (1:1 parity with config-generator.js)
+      this.txtSelectedIds = new Set();
+      this.handoffDraftArgs = []; // Populated when clicking "→ TXT" with unsaved rules!
+      this.txtExtraArgs = [];
+      this.txtSelectedFiles = [];
+      this.yamlContent = '';
+
+      // Output & Inspector State
+      this.outputFormat = 'txt';
+      this.matchedFilter = '';
+      this.expandedMatchedSuites = new Set();
+      this.displayedHitCount = 0;
+      this.animFrame = null;
+
+      // Autocomplete & Palette State
+      this.acItems = [];
+      this.acIndex = 0;
+      this.paletteItems = [];
+      this.paletteIndex = 0;
+
+      this._cacheDom();
+      this._applyTheme();
+      this._applyResponsiveDefaults();
+      this._initShortcutStrip();
+      this._populateOwners();
+      this._renderTeamCounts();
+      this._renderSnapshotStamp();
+      this._bindEvents();
+      this.refreshAll(false);
+    }
+
+    _loadConfigs() {
+      try {
+        const raw = localStorage.getItem(STORAGE_CFG_KEY);
+        if (raw) {
+          const arr = JSON.parse(raw);
+          if (Array.isArray(arr) && arr.length) return arr.map(normalizeConfig).filter(Boolean);
+        }
+      } catch (_) {}
+      return SEED_RAW_CONFIGS.map(normalizeConfig).filter(Boolean);
+    }
+
+    _loadPins() {
+      try {
+        const raw = localStorage.getItem(STORAGE_PIN_KEY);
+        if (raw) {
+          const arr = JSON.parse(raw);
+          if (Array.isArray(arr)) return arr;
+        }
+      } catch (_) {}
+      return [...SEED_PINS];
+    }
+
+    _persistConfigs() {
+      try {
+        localStorage.setItem(STORAGE_CFG_KEY, JSON.stringify(this.configs));
+        localStorage.setItem(STORAGE_PIN_KEY, JSON.stringify(this.pinnedIds));
+      } catch (_) {}
+    }
+
+    _cacheDom() {
+      const ids = [
+        'workbench', 'leftRail', 'btnToggleLeft', 'railConfigControls',
+        'selectorRailBtns', 'btnNewBlankConfig', 'btnOpenManage',
+        'txtRailBtns', 'txtSelectedCfgBadge', 'btnRefreshConfigs',
+        'cfgSearchInput', 'btnClearCfgSearch', 'txtSortRow', 'cfgSortSelect',
+        'cfgListContainer', 'cfgPagination', 'snapshotStamp', 'totalCfgsFooter',
+        'treeTopFilters', 'teamTabs', 'ownerSelect', 'treeSearchInput',
+        'searchKbdHint', 'btnClearSearch', 'txtTopTitle', 'txtMergedStatusBadge',
+        'btnOpenPalette', 'btnToggleMuted', 'btnExpandTop', 'btnThemeToggle',
+        'btnToggleRight', 'rightToggleLabel', 'rightDrawerBadge',
+        'shortcutStrip', 'btnDismissStrip', 'suiteTreeScroll',
+        'txtStageScroll', 'ftpPath', 'patchPath', 'ftpRing', 'fileType',
+        'txtArgsCountBadge', 'txtMergeWarn', 'txtMergedArgsBox',
+        'environmentSelector', 'customFileName', 'btnAddCustomFile',
+        'selectedFilesCount', 'btnClearAllFiles', 'selectedFilesPills',
+        'composerDock', 'composerHint', 'composerBox', 'autocompleteMenu',
+        'composerTokensFlow', 'composerInput', 'composerPresets',
+        'btnClearComposer', 'liveHitPill', 'liveHitNumber', 'btnComposerSubmit',
+        'rightArtifact', 'artifactHeaderTitle', 'outputFmtSwitch',
+        'txtPreviewStatusBadge', 'btnCloseRight', 'artifactCodeBox',
+        'artifactStatsLine', 'selectorCtaRow', 'btnCopyOutput',
+        'btnSaveOrUpdateCfg', 'btnSendToTxt', 'txtCopyRow', 'btnCopyYaml',
+        'matchedInspector', 'matchedSubSummary', 'matchedFilterInput',
+        'matchedListContainer', 'txtRightControls', 'btnGenerateTxtFiles',
+        'txtGenerateHint', 'contextPopover', 'paletteBackdrop', 'paletteInput',
+        'btnClosePalette', 'paletteList', 'dialogBackdrop', 'dialogTitle',
+        'btnCloseDialog', 'dialogBody', 'dialogFoot',
+        'importAllInput', 'importSingleInput', 'importReplaceInput', 'toastWrap'
+      ];
+      this.dom = {};
+      ids.forEach(id => { this.dom[id] = document.getElementById(id); });
+    }
+
+    _applyTheme() {
+      this.dom.workbench.classList.toggle('dark', this.dark);
+    }
+
+    /** Fix #6: 1280px threshold for right drawer; 1080px for left rail */
+    _applyResponsiveDefaults() {
+      const w = window.innerWidth;
+      if (w < 1080) this.dom.workbench.classList.add('left-collapsed');
+      if (w < 1280) this.dom.workbench.classList.add('right-collapsed');
+    }
+
+    /** Fix #6: Persist shortcut strip dismissal */
+    _initShortcutStrip() {
+      try {
+        if (localStorage.getItem(STORAGE_HIDE_HINT_KEY) === '1') {
+          this.dom.shortcutStrip.hidden = true;
+        }
+      } catch (_) {}
+    }
+
+    _renderSnapshotStamp() {
+      const s = this.model.stats;
+      this.dom.snapshotStamp.textContent = `${s.suites} Suites · ${s.cases.toLocaleString()} 用例`;
+      this.dom.snapshotStamp.title = `快照时间: ${this.model.generated}\n${s.suites} Suites · ${s.files} Files · ${s.cases} Cases (${s.debugCases} debug) · ${s.uniqueTags} Tags`;
+    }
+
+    _populateOwners() {
+      const sel = this.dom.ownerSelect;
+      sel.textContent = '';
+      const def = el('option', '', '全部负责人');
+      def.value = '';
+      sel.appendChild(def);
+      this.model.owners.forEach(o => {
+        const opt = el('option', '', `${o.display} (${o.caseCount})`);
+        opt.value = o.key;
+        sel.appendChild(opt);
+      });
+    }
+
+    _renderTeamCounts() {
+      const counts = { all: 0, data1: 0, data2: 0, unassigned: 0 };
+      this.model.allCases.forEach(c => {
+        counts.all += 1;
+        if (c.teams.includes('data1')) counts.data1 += 1;
+        if (c.teams.includes('data2')) counts.data2 += 1;
+        if (c.teams.length === 0) counts.unassigned += 1;
+      });
+      this.dom.teamTabs.querySelectorAll('.team-btn').forEach(btn => {
+        const key = btn.dataset.team;
+        const label = key === 'all' ? 'All' : (key === 'unassigned' ? 'Other' : key);
+        btn.textContent = '';
+        btn.appendChild(document.createTextNode(label + ' '));
+        btn.appendChild(el('span', 'team-cnt tabular', String(counts[key] || 0)));
+      });
+    }
+
+    /* ==================== Config Filtering, 6-Way Sorting & Left Rail ==================== */
+    _getActiveConfig() {
+      return this.configs.find(c => c.id === this.activeConfigId) || null;
+    }
+
+    _isActiveDirty() {
+      const cfg = this._getActiveConfig();
+      if (!cfg) return rulesToArgs(this.rules).length > 0;
+      return rulesToArgs(cfg.rules).join('\n') !== rulesToArgs(this.rules).join('\n');
+    }
+
+    _getFilteredSortedConfigs() {
+      const q = this.cfgSearch.trim().toLowerCase();
+      const filtered = this.configs.filter(cfg => {
+        if (!q) return true;
+        const args = cfg.args || rulesToArgs(cfg.rules);
+        return (
+          (cfg.name || '').toLowerCase().includes(q) ||
+          (cfg.description || '').toLowerCase().includes(q) ||
+          args.some(a => a.toLowerCase().includes(q))
+        );
+      });
+
+      filtered.sort((a, b) => {
+        const aPin = this.pinnedIds.includes(a.id);
+        const bPin = this.pinnedIds.includes(b.id);
+        if (aPin !== bPin) return aPin ? -1 : 1;
+
+        let av, bv;
+        if (this.cfgSortBy === 'name') {
+          av = (a.name || '').toLowerCase();
+          bv = (b.name || '').toLowerCase();
+        } else if (this.cfgSortBy === 'argCount') {
+          av = (a.args || rulesToArgs(a.rules)).length;
+          bv = (b.args || rulesToArgs(b.rules)).length;
+        } else {
+          av = new Date(a.updatedAt || a.createdAt || 0).getTime();
+          bv = new Date(b.updatedAt || b.createdAt || 0).getTime();
+        }
+        if (av === bv) return 0;
+        return this.cfgSortOrder === 'asc' ? (av > bv ? 1 : -1) : (av < bv ? 1 : -1);
+      });
+
+      return filtered;
+    }
+
+    _renderLeftConfigList() {
+      const box = this.dom.cfgListContainer;
+      const pag = this.dom.cfgPagination;
+      box.textContent = '';
+
+      const allCount = this.configs.length;
+      const filtered = this._getFilteredSortedConfigs();
+      this.dom.totalCfgsFooter.textContent = filtered.length === allCount
+        ? `${allCount} cfgs`
+        : `${filtered.length}/${allCount} cfgs`;
+
+      if (this.shellMode === 'txt') {
+        const selectedRealCount = Array.from(this.txtSelectedIds).filter(id =>
+          id === DRAFT_ID ? this.handoffDraftArgs.length > 0 : this.configs.some(c => c.id === id)
+        ).length;
+        this.dom.txtSelectedCfgBadge.textContent = `已选 ${selectedRealCount} 项`;
+        this.dom.txtMergedStatusBadge.textContent = selectedRealCount > 0
+          ? `已合并 ${selectedRealCount} 项配置`
+          : '未选配置（可仅生成基础参数）';
+
+        // Explicit Top Item: "当前未保存的规则" when handed off from Selector!
+        if (this.handoffDraftArgs.length > 0) {
+          const checked = this.txtSelectedIds.has(DRAFT_ID);
+          const draftCard = el('div', `cfg-item draft-handoff${checked ? ' active' : ''}`);
+          const top = el('div', 'cfg-item-top');
+          const lbl = el('div', 'cfg-name');
+          const cb = document.createElement('input');
+          cb.type = 'checkbox';
+          cb.checked = checked;
+          cb.style.accentColor = 'var(--ink-1)';
+          cb.addEventListener('click', e => e.stopPropagation());
+          cb.addEventListener('change', () => {
+            if (cb.checked) this.txtSelectedIds.add(DRAFT_ID);
+            else this.txtSelectedIds.delete(DRAFT_ID);
+            this._renderLeftConfigList();
+            this._renderTxtWorkspace();
+          });
+          lbl.appendChild(cb);
+          lbl.appendChild(el('span', '', '当前未保存的规则'));
+          lbl.appendChild(el('span', 'tiny-badge', '草稿'));
+          top.appendChild(lbl);
+          draftCard.appendChild(top);
+          draftCard.appendChild(el('div', 'cfg-desc-line', '从标签选择器带入的临时规则（可取消勾选）'));
+          draftCard.appendChild(el('div', 'cfg-meta tabular', `${this.handoffDraftArgs.length} args`));
+          draftCard.addEventListener('click', () => {
+            cb.checked = !cb.checked;
+            cb.dispatchEvent(new Event('change'));
+          });
+          box.appendChild(draftCard);
+        }
+
+        if (filtered.length === 0) {
+          box.appendChild(el('div', 'rail-section-label', allCount === 0 ? '暂无保存的配置' : '无匹配搜索结果'));
+          pag.hidden = true;
+          return;
+        }
+
+        const totalPages = Math.max(1, Math.ceil(filtered.length / this.cfgPerPage));
+        if (this.cfgPage > totalPages) this.cfgPage = totalPages;
+        const start = (this.cfgPage - 1) * this.cfgPerPage;
+        const pageSlice = filtered.slice(start, start + this.cfgPerPage);
+
+        pageSlice.forEach(cfg => {
+          const isSelected = this.txtSelectedIds.has(cfg.id);
+          const isPinned = this.pinnedIds.includes(cfg.id);
+          const args = cfg.args || rulesToArgs(cfg.rules);
+          const hit = evaluateRules(this.model, cfg.rules).matchedCount;
+
+          const card = el('div', `cfg-item${isSelected ? ' active' : ''}`);
+          const top = el('div', 'cfg-item-top');
+          const left = el('div', 'cfg-name');
+          const cb = document.createElement('input');
+          cb.type = 'checkbox';
+          cb.checked = isSelected;
+          cb.style.accentColor = 'var(--ink-1)';
+          cb.addEventListener('click', e => e.stopPropagation());
+          cb.addEventListener('change', () => {
+            if (cb.checked) this.txtSelectedIds.add(cfg.id);
+            else this.txtSelectedIds.delete(cfg.id);
+            this._renderLeftConfigList();
+            this._renderTxtWorkspace();
+          });
+          left.appendChild(cb);
+          if (isPinned) left.appendChild(el('span', 'tiny-badge', 'TOP'));
+          left.appendChild(el('span', '', cfg.name));
+          if (cfg.schemaVersion === 1) left.appendChild(el('span', 'tiny-badge', 'v1'));
+          top.appendChild(left);
+
+          const tools = el('div', 'cfg-hover-tools');
+          const pinBtn = el('button', `mini-tool-btn${isPinned ? ' pinned' : ''}`, isPinned ? '★' : '☆');
+          pinBtn.type = 'button';
+          pinBtn.title = isPinned ? '取消置顶' : '置顶';
+          pinBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this._togglePin(cfg.id);
+          });
+          tools.appendChild(pinBtn);
+          top.appendChild(tools);
+          card.appendChild(top);
+
+          if (cfg.description) card.appendChild(el('div', 'cfg-desc-line', cfg.description));
+
+          const meta = el('div', 'cfg-meta tabular');
+          meta.appendChild(el('span', '', `${args.length} args · ${hit} 用例`));
+          meta.appendChild(el('span', '', this._shortDate(cfg.updatedAt)));
+          card.appendChild(meta);
+
+          card.addEventListener('click', () => {
+            cb.checked = !cb.checked;
+            cb.dispatchEvent(new Event('change'));
+          });
+          box.appendChild(card);
+        });
+
+        this._renderPagination(totalPages);
+        return;
+      }
+
+      // Selector Mode Left Rail (Pinned + Recent + Rename / History / Delete / Dirty Update)
+      pag.hidden = true;
+      const pinned = filtered.filter(c => this.pinnedIds.includes(c.id));
+      const recent = filtered.filter(c => !this.pinnedIds.includes(c.id));
+
+      const renderGroup = (title, list) => {
+        if (!list.length) return;
+        box.appendChild(el('div', 'rail-section-label', title));
+        list.forEach(cfg => {
+          const isActive = cfg.id === this.activeConfigId;
+          const isPinned = this.pinnedIds.includes(cfg.id);
+          const activeCfg = this._getActiveConfig();
+          const isDirty = isActive && activeCfg && rulesToArgs(activeCfg.rules).join('\n') !== rulesToArgs(this.rules).join('\n');
+
+          const item = el('div', `cfg-item${isActive ? ' active' : ''}`);
+          const top = el('div', 'cfg-item-top');
+          const nameWrap = el('div', 'cfg-name');
+          nameWrap.appendChild(el('span', '', cfg.name));
+          if (cfg.schemaVersion === 1) nameWrap.appendChild(el('span', 'tiny-badge', 'v1'));
+          if (isDirty) nameWrap.appendChild(el('span', 'cfg-dirty-dot', '*'));
+          top.appendChild(nameWrap);
+
+          const tools = el('div', 'cfg-hover-tools');
+          const pinBtn = el('button', `mini-tool-btn${isPinned ? ' pinned' : ''}`, isPinned ? '★' : '☆');
+          pinBtn.type = 'button';
+          pinBtn.title = isPinned ? '取消置顶' : '置顶';
+          pinBtn.addEventListener('click', (e) => { e.stopPropagation(); this._togglePin(cfg.id); });
+
+          const renBtn = el('button', 'mini-tool-btn', '改名');
+          renBtn.type = 'button';
+          renBtn.addEventListener('click', (e) => { e.stopPropagation(); this._openRenameModal(cfg); });
+
+          const histBtn = el('button', 'mini-tool-btn', '记录');
+          histBtn.type = 'button';
+          histBtn.addEventListener('click', (e) => { e.stopPropagation(); this._openHistoryModal(cfg); });
+
+          const delBtn = el('button', 'mini-tool-btn', '×');
+          delBtn.type = 'button';
+          delBtn.title = '删除配置';
+          delBtn.addEventListener('click', (e) => { e.stopPropagation(); this._openDeleteConfirmModal(cfg); });
+
+          tools.appendChild(pinBtn);
+          tools.appendChild(renBtn);
+          tools.appendChild(histBtn);
+          tools.appendChild(delBtn);
+          top.appendChild(tools);
+          item.appendChild(top);
+
+          const hitCount = evaluateRules(this.model, cfg.rules).matchedCount;
+          const meta = el('div', 'cfg-meta tabular');
+          meta.appendChild(el('span', '', `${(cfg.args || rulesToArgs(cfg.rules)).length} args · ${hitCount} 用例`));
+          meta.appendChild(el('span', '', this._shortDate(cfg.updatedAt)));
+          item.appendChild(meta);
+
+          if (isDirty) {
+            const dirtyRow = el('div', 'cfg-dirty-bar');
+            dirtyRow.appendChild(el('span', '', '已修改'));
+            const acts = el('div', 'cfg-dirty-actions');
+            const upBtn = el('button', 'micro-link primary-micro', '更新');
+            upBtn.type = 'button';
+            upBtn.addEventListener('click', (e) => { e.stopPropagation(); this._openUpdateModal(cfg); });
+            const revBtn = el('button', 'micro-link', '还原');
+            revBtn.type = 'button';
+            revBtn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              this.rules = JSON.parse(JSON.stringify(cfg.rules));
+              this.refreshAll(true);
+              this.toast('已还原为原配置规则');
+            });
+            acts.appendChild(upBtn);
+            acts.appendChild(revBtn);
+            dirtyRow.appendChild(acts);
+            item.appendChild(dirtyRow);
+          }
+
+          item.addEventListener('click', () => {
+            this.activeConfigId = cfg.id;
+            this.rules = JSON.parse(JSON.stringify(cfg.rules));
+            this.refreshAll(true);
+          });
+          box.appendChild(item);
+        });
+      };
+
+      renderGroup('置顶', pinned);
+      renderGroup('最近', recent);
+      if (!filtered.length) box.appendChild(el('div', 'rail-section-label', '无匹配配置'));
+    }
+
+    _renderPagination(totalPages) {
+      const pag = this.dom.cfgPagination;
+      pag.textContent = '';
+      if (totalPages <= 1) {
+        pag.hidden = true;
+        return;
+      }
+      pag.hidden = false;
+      const prev = el('button', 'page-btn', '‹');
+      prev.disabled = this.cfgPage === 1;
+      prev.addEventListener('click', () => { this.cfgPage -= 1; this._renderLeftConfigList(); });
+      pag.appendChild(prev);
+
+      for (let p = 1; p <= totalPages; p++) {
+        const b = el('button', `page-btn${p === this.cfgPage ? ' active' : ''}`, String(p));
+        b.addEventListener('click', () => { this.cfgPage = p; this._renderLeftConfigList(); });
+        pag.appendChild(b);
+      }
+
+      const next = el('button', 'page-btn', '›');
+      next.disabled = this.cfgPage === totalPages;
+      next.addEventListener('click', () => { this.cfgPage += 1; this._renderLeftConfigList(); });
+      pag.appendChild(next);
+    }
+
+    _shortDate(iso) {
+      if (!iso) return '';
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return String(iso).slice(0, 10);
+      return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    }
+
+    _togglePin(id) {
+      if (this.pinnedIds.includes(id)) this.pinnedIds = this.pinnedIds.filter(x => x !== id);
+      else this.pinnedIds.push(id);
+      this._persistConfigs();
+      this._renderLeftConfigList();
+    }
+
+    /* ==================== Suite Tree (Fix #2: Read-Only Mode Shows ALL Own Tags!) ==================== */
+    _passesFilter(node) {
+      if (this.teamFilter !== 'all') {
+        if (node.type === 'case') {
+          if (this.teamFilter === 'unassigned') { if (node.teams.length > 0) return false; }
+          else if (!node.teams.includes(this.teamFilter)) return false;
+        } else {
+          if (this.teamFilter === 'unassigned') { if (!node.hasUnassignedTeam) return false; }
+          else if (!node.teams.has(this.teamFilter)) return false;
+        }
+      }
+      if (this.ownerFilter) {
+        if (node.type === 'case') { if (!node.owners.includes(this.ownerFilter)) return false; }
+        else if (!node.owners.has(this.ownerFilter)) return false;
+      }
+      const q = this.searchTerm.trim().toLowerCase();
+      return !q || this._matchesQuery(node, q);
+    }
+
+    _matchesQuery(node, q) {
+      if (node.name.toLowerCase().includes(q)) return true;
+      if ((node.ownTags || []).some(t => t.toLowerCase().includes(q))) return true;
+      return Boolean(node.children && node.children.some(ch => this._matchesQuery(ch, q)));
+    }
+
+    _renderTree() {
+      if (this.shellMode === 'txt') return;
+      const container = this.dom.suiteTreeScroll;
+      const prevScroll = container.scrollTop;
+      container.textContent = '';
+
+      const ul = el('ul', 'tree-ul');
+      const frag = document.createDocumentFragment();
+      let count = 0;
+
+      this.model.rootNodes.forEach(rn => {
+        if (!this._passesFilter(rn)) return;
+        count += 1;
+        frag.appendChild(this._buildTreeNode(rn));
+      });
+
+      if (count === 0) {
+        const empty = el('div', 'serif', '未找到符合当前筛选条件的 Suite 或 Tag。');
+        empty.style.padding = '32px 16px';
+        empty.style.color = 'var(--ink-3)';
+        container.appendChild(empty);
+      } else {
+        ul.appendChild(frag);
+        container.appendChild(ul);
+      }
+      container.scrollTop = prevScroll;
+    }
+
+    _buildTreeNode(node) {
+      const li = el('li', 'tree-li');
+      li.dataset.nodeId = node.id;
+
+      const hasChildren = Array.isArray(node.children) && node.children.length > 0;
+      const autoOpen = Boolean(this.searchTerm.trim()) && node.type !== 'file';
+      const isExpanded = hasChildren && (autoOpen || this.expandedIds.has(node.id));
+
+      li.appendChild(this._buildTreeRow(node, hasChildren, isExpanded));
+
+      if (hasChildren) {
+        const childUl = el('ul', 'tree-children');
+        childUl.hidden = !isExpanded;
+        if (isExpanded) {
+          const cFrag = document.createDocumentFragment();
+          node.children.forEach(ch => {
+            if (this._passesFilter(ch)) cFrag.appendChild(this._buildTreeNode(ch));
+          });
+          childUl.appendChild(cFrag);
+        }
+        li.appendChild(childUl);
+      }
+      return li;
+    }
+
+    _shortSuiteExpr(node) {
+      const segs = node.suiteSegments.slice(1).map(s => s.replace(/\.robot$/i, ''));
+      return segs.length >= 2 ? `${segs[segs.length - 2]}.${segs[segs.length - 1]}` : segs.join('.');
+    }
+
+    _shortTestExpr(caseNode) {
+      return `${caseNode.fileName.replace(/\.robot$/i, '')}.${caseNode.name}`;
+    }
+
+    _isLevelActiveOnNode(node, levelKey) {
+      const ownF = node.ownFeatureTags || [];
+      return ownF.length > 0 && ownF.some(ft => this.rules.includes.includes(`${levelKey}AND${ft}`));
+    }
+
+    _buildTreeRow(node, hasChildren, isExpanded) {
+      const isReadOnlyTree = this.shellMode === 'tree';
+      const row = el('div', 'tree-row');
+      row.dataset.nodeId = node.id;
+
+      if ((node.type === 'case' && node.isDebug) || (node.type !== 'case' && node.hasOwnDebug)) {
+        row.classList.add('is-debug-row');
+      }
+      if (this.focusedNodeId === node.id) row.classList.add('is-kb-focus');
+
+      if (!isReadOnlyTree && this.evalRes && this.evalRes.hasPositiveFilter) {
+        if (node.type === 'file' && this.evalRes.matchedFileIds.has(node.id)) {
+          row.classList.add('is-matched');
+        } else if ((node.type === 'suite' || node.type === 'subsuite') && this.evalRes.matchedAncestorIds.has(node.id) && !isExpanded) {
+          row.classList.add('is-matched');
+        }
+      }
+
+      const left = el('div', 'row-left');
+      if (hasChildren) {
+        const chev = el('button', 'chev-btn');
+        chev.type = 'button';
+        chev.dataset.action = 'toggle-expand';
+        chev.dataset.nodeId = node.id;
+        chev.setAttribute('aria-expanded', isExpanded ? 'true' : 'false');
+        chev.appendChild(chevronSvg(isExpanded));
+        left.appendChild(chev);
+      } else {
+        left.appendChild(el('span', 'leaf-dot', '·'));
+      }
+
+      const title = el('span', `node-title is-${node.type}`, node.name);
+      title.dataset.action = hasChildren ? 'toggle-expand' : 'row-focus';
+      title.dataset.nodeId = node.id;
+      const effList = node.effectiveTags && node.effectiveTags.length ? node.effectiveTags.join(', ') : '(无)';
+      title.title = node.type === 'case'
+        ? `Line ${node.line} · 生效 Tag: ${effList}`
+        : `${node.rfFullPath}\n可执行 ${node.runnableCases}/${node.totalCases} 用例 · 生效 Tag: ${effList}`;
+      left.appendChild(title);
+
+      const normIncs = new Set(this.rules.includes.map(normalizeRF));
+      const normExcs = new Set(this.rules.excludes.map(normalizeRF));
+
+      (node.ownTags || []).forEach(tag => {
+        const cat = classifyTag(tag);
+        // Fix #2: In Selector mode, ci_night/regression become row buttons & owner:* becomes avatar.
+        // In Read-Only Tree mode (suite-tag-tree.html), ALL ownTags written on that layer are shown!
+        if (!isReadOnlyTree && (cat === 'level' || cat === 'owner')) return;
+        if (!isReadOnlyTree && cat === 'muted' && !this.showMutedTags) return;
+        if (isReadOnlyTree && cat === 'muted' && !this.showMutedTags) return;
+
+        const tok = el(isReadOnlyTree ? 'span' : 'button', `tag-token cat-${cat}${isReadOnlyTree ? ' readonly' : ''}`, tag);
+        if (!isReadOnlyTree) {
+          tok.type = 'button';
+          tok.dataset.action = 'click-tag';
+          tok.dataset.tag = tag;
+          tok.dataset.nodeId = node.id;
+
+          const norm = normalizeRF(tag);
+          if (normIncs.has(norm)) tok.classList.add('is-inc');
+          else if (normExcs.has(norm)) tok.classList.add('is-exc');
+
+          const info = this.model.tagIndex.get(norm);
+          if (info) {
+            const sc = info.topSuites.size;
+            tok.title = `${tag} · ${info.runnableCases} 可执行用例 (${info.totalCases} 总计) · 跨 ${sc} 个一级 Suite\n点击加入 --include，Shift+点击加入 --exclude`;
+            if (cat === 'feature' && sc > 1) tok.appendChild(el('span', 'cross-sup', `×${sc}`));
+          }
+        }
+        left.appendChild(tok);
+      });
+
+      row.appendChild(left);
+
+      const right = el('div', 'row-right');
+
+      if (!isReadOnlyTree) {
+        (node.ownOwnerTags || []).forEach(ot => {
+          const disp = extractOwnerName(ot);
+          const oKey = normalizeRF(disp);
+          const av = el('button', `owner-avatar${this.ownerFilter === oKey ? ' active' : ''}`, ownerInitials(disp));
+          av.type = 'button';
+          av.dataset.action = 'toggle-owner';
+          av.dataset.ownerKey = oKey;
+          av.title = `负责人: ${disp}（点击按该负责人筛选）`;
+          right.appendChild(av);
+        });
+
+        const acts = el('div', 'row-actions');
+        let anyActSelected = false;
+
+        if (node.type !== 'case') {
+          const ciActive = this._isLevelActiveOnNode(node, 'ci_night');
+          const regActive = this._isLevelActiveOnNode(node, 'regression');
+          if (ciActive || regActive) anyActSelected = true;
+
+          const ciBtn = el('button', `act-pill${ciActive ? ' active' : ''}`, 'CI');
+          ciBtn.type = 'button';
+          ciBtn.disabled = node.ciCount === 0;
+          ciBtn.dataset.action = 'quick-level';
+          ciBtn.dataset.level = 'ci_night';
+          ciBtn.dataset.nodeId = node.id;
+          ciBtn.title = node.ciCount > 0 ? `加入 CI 规则 (${node.ciCount} 条可执行用例)` : '无 ci_night 可执行用例';
+          acts.appendChild(ciBtn);
+
+          const regBtn = el('button', `act-pill${regActive ? ' active' : ''}`, 'Reg');
+          regBtn.type = 'button';
+          regBtn.disabled = node.regCount === 0;
+          regBtn.dataset.action = 'quick-level';
+          regBtn.dataset.level = 'regression';
+          regBtn.dataset.nodeId = node.id;
+          regBtn.title = node.regCount > 0 ? `加入 Regression 规则 (${node.regCount} 条可执行用例)` : '无 regression 可执行用例';
+          acts.appendChild(regBtn);
+
+          if (node.type === 'file') {
+            const sExpr = this._shortSuiteExpr(node);
+            const sActive = this.rules.suites.includes(sExpr);
+            if (sActive) anyActSelected = true;
+            const sBtn = el('button', `act-pill${sActive ? ' active' : ''}`, '--suite');
+            sBtn.type = 'button';
+            sBtn.dataset.action = 'toggle-suite';
+            sBtn.dataset.nodeId = node.id;
+            sBtn.title = `按文件精准执行: --suite ${sExpr}`;
+            acts.appendChild(sBtn);
+          }
+        } else {
+          const tExpr = this._shortTestExpr(node);
+          const tActive = this.rules.tests.includes(tExpr);
+          if (tActive) anyActSelected = true;
+          const tBtn = el('button', `act-pill${tActive ? ' active' : ''}`, '--test');
+          tBtn.type = 'button';
+          tBtn.dataset.action = 'toggle-test';
+          tBtn.dataset.nodeId = node.id;
+          tBtn.title = `单跑此用例: --test ${tExpr}`;
+          acts.appendChild(tBtn);
+        }
+
+        if (anyActSelected) acts.classList.add('has-active');
+        right.appendChild(acts);
+      }
+
+      const cnt = el('span', 'row-counts');
+      if (node.type !== 'case') {
+        cnt.appendChild(el('span', node.ciCount > 0 ? 'cnt-nonzero' : '', String(node.ciCount)));
+        cnt.appendChild(document.createTextNode(' · '));
+        cnt.appendChild(el('span', node.regCount > 0 ? 'cnt-nonzero' : '', String(node.regCount)));
+        const dbgTip = node.debugCases > 0 ? `（另含 ${node.debugCases} 条 debug 已扣除）` : '';
+        cnt.title = `CI Night: ${node.ciCount} · Regression: ${node.regCount} 可执行用例${dbgTip}`;
+      } else {
+        cnt.textContent = `L${node.line}`;
+      }
+      right.appendChild(cnt);
+      row.appendChild(right);
+      return row;
+    }
+
+    /* ==================== Multi-Tag & Cross-Suite Contextual Popovers ==================== */
+    _collectChildFeatureTags(node) {
+      const map = new Map();
+      const walk = (n) => {
+        if (n.type === 'case') return;
+        (n.ownFeatureTags || []).forEach(t => {
+          const k = normalizeRF(t);
+          if (!map.has(k)) map.set(k, t);
+        });
+        (n.children || []).forEach(walk);
+      };
+      (node.children || []).forEach(walk);
+      return Array.from(map.values());
+    }
+
+    _nearestScopeTags(node) {
+      let cur = node;
+      while (cur) {
+        if (cur.ownFeatureTags && cur.ownFeatureTags.length) return cur.ownFeatureTags;
+        cur = cur.parentId ? this.model.nodesById.get(cur.parentId) : null;
+      }
+      return [];
+    }
+
+    _comboHits(expr) {
+      const r = evaluateRules(this.model, { includes: [expr], excludes: this.rules.excludes, suites: [], tests: [], customArgs: [] });
+      return { count: r.matchedCount, suites: r.matchedSuitesCount };
+    }
+
+    _handleQuickLevel(nodeId, level, anchor) {
+      const node = this.model.nodesById.get(nodeId);
+      if (!node) return;
+      const ownF = node.ownFeatureTags || [];
+
+      if (ownF.length === 1) {
+        this.toggleRule('includes', `${level}AND${ownF[0]}`);
+        return;
+      }
+      if (ownF.length > 1) {
+        const opts = ownF.map(ft => {
+          const expr = `${level}AND${ft}`;
+          const h = this._comboHits(expr);
+          return { code: expr, meta: `${h.count} 用例 · ${h.suites} Suite`, run: () => this.toggleRule('includes', expr) };
+        });
+        this._openPopover(anchor, `${node.name} 并存多个特征 Tag`, '兼容历史与新自动化标签，请选择其一：', opts);
+        return;
+      }
+      if (node.type === 'file') {
+        const sExpr = this._shortSuiteExpr(node);
+        const opts = [{ code: `--suite ${sExpr}`, meta: `仅此文件 (${node.runnableCases} 用例)`, run: () => this.addRule('suites', sExpr) }];
+        this._nearestScopeTags(node).forEach(st => {
+          const expr = `${level}AND${st}`;
+          const h = this._comboHits(expr);
+          opts.push({ code: expr, meta: `上级 Tag (${h.count} 用例)`, run: () => this.addRule('includes', expr) });
+        });
+        this._openPopover(anchor, `${node.name} 无自有特征 Tag`, '可按 --suite 精确指定此文件，或使用继承的上级 Tag：', opts);
+        return;
+      }
+      const childF = this._collectChildFeatureTags(node);
+      if (childF.length > 0) {
+        const opts = childF.slice(0, 10).map(ft => {
+          const expr = `${level}AND${ft}`;
+          const h = this._comboHits(expr);
+          return { code: expr, meta: `${h.count} 用例`, run: () => this.addRule('includes', expr) };
+        });
+        opts.push({ code: '展开子级目录查看', meta: `${node.children.length} 项`, run: () => { this.expandedIds.add(node.id); this._renderTree(); } });
+        this._openPopover(anchor, `${node.name} 特征 Tag 位于子层`, '目录层仅挂团队/责任人标签，可选下层特征 Tag：', opts);
+      } else {
+        this.addRule('suites', this._shortSuiteExpr(node));
+      }
+    }
+
+    _handleTagClick(tag, nodeId, anchor, shiftKey) {
+      if (shiftKey) {
+        this.toggleRule('excludes', tag);
+        return;
+      }
+      const cat = classifyTag(tag);
+      const info = this.model.tagIndex.get(normalizeRF(tag));
+      const node = this.model.nodesById.get(nodeId);
+
+      if (cat === 'feature' && info && info.topSuites.size > 1 && node) {
+        const scopes = this._nearestScopeTags(node).filter(t => normalizeRF(t) !== normalizeRF(tag));
+        const topNode = this.model.rootNodes.find(s => s.name === node.topSuiteName);
+        if (topNode) {
+          (topNode.ownFeatureTags || []).forEach(t => {
+            if (normalizeRF(t) !== normalizeRF(tag) && !scopes.some(x => normalizeRF(x) === normalizeRF(t))) scopes.push(t);
+          });
+        }
+        if (scopes.length > 0) {
+          const gHit = this._comboHits(tag);
+          const opts = [{ code: tag, meta: `全局跨 ${info.topSuites.size} Suite (${gHit.count} 用例)`, run: () => this.toggleRule('includes', tag) }];
+          scopes.slice(0, 4).forEach(st => {
+            const expr = `${st}AND${tag}`;
+            const h = this._comboHits(expr);
+            opts.push({ code: expr, meta: `限定于 ${st} (${h.count} 用例)`, run: () => this.addRule('includes', expr) });
+          });
+          this._openPopover(anchor, `跨套件标签 "${tag}"`, `该 Tag 出现在 ${info.topSuites.size} 个一级 Suite，请选择范围：`, opts);
+          return;
+        }
+      }
+      this.toggleRule('includes', tag);
+    }
+
+    _openPopover(anchor, title, sub, opts) {
+      const pop = this.dom.contextPopover;
+      pop.textContent = '';
+      pop.appendChild(el('div', 'pop-title', title));
+      if (sub) pop.appendChild(el('div', 'pop-sub', sub));
+      opts.forEach(o => {
+        const b = el('button', 'pop-opt');
+        b.type = 'button';
+        b.appendChild(el('code', '', o.code));
+        b.appendChild(el('span', 'ac-meta', o.meta || ''));
+        b.addEventListener('click', (e) => {
+          e.stopPropagation();
+          pop.hidden = true;
+          o.run();
+        });
+        pop.appendChild(b);
+      });
+      pop.hidden = false;
+      const r = anchor.getBoundingClientRect();
+      const pr = pop.getBoundingClientRect();
+      let left = Math.min(r.left, window.innerWidth - pr.width - 12);
+      let top = r.bottom + 6;
+      if (top + pr.height > window.innerHeight - 12) top = Math.max(12, r.top - pr.height - 6);
+      pop.style.left = `${Math.max(12, left)}px`;
+      pop.style.top = `${top}px`;
+    }
+
+    /* ==================== Shared Floating Bottom Composer ==================== */
+    addRule(bucket, value) {
+      const val = String(value || '').trim();
+      if (!val) return;
+      if (!this.rules[bucket].includes(val)) {
+        this.rules[bucket].push(val);
+        this.refreshAll(true);
+      }
+    }
+
+    removeRule(bucket, value) {
+      this.rules[bucket] = this.rules[bucket].filter(v => v !== value);
+      this.refreshAll(true);
+    }
+
+    toggleRule(bucket, value) {
+      const list = this.rules[bucket];
+      if (list.includes(value)) this.rules[bucket] = list.filter(v => v !== value);
+      else list.push(value);
+      this.refreshAll(true);
+    }
+
+    _renderComposer() {
+      const flow = this.dom.composerTokensFlow;
+      const input = this.dom.composerInput;
+      Array.from(flow.querySelectorAll('.rule-token')).forEach(n => n.remove());
+
+      const insertToken = (cls, prefix, text, hitNum, onRemove) => {
+        const tok = el('span', `rule-token ${cls}`);
+        if (prefix) tok.appendChild(el('span', 'rule-prefix', prefix));
+        tok.appendChild(el('span', '', text));
+        if (hitNum != null) tok.appendChild(el('span', 'rule-hit-num', String(hitNum)));
+        const rm = el('button', 'rule-rm', '×');
+        rm.type = 'button';
+        rm.title = '移除';
+        rm.addEventListener('click', onRemove);
+        tok.appendChild(rm);
+        flow.insertBefore(tok, input);
+      };
+
+      if (this.shellMode === 'txt') {
+        // In TXT mode, bottom Composer acts as Extra RF Argument input with Tag autocomplete!
+        input.placeholder = 'Extra RF Argument（可选，如 --exclude VDP_NA 或 --variable ENV:at，支持 Tag 补全，回车添加）';
+        this.txtExtraArgs.forEach(arg => {
+          insertToken('', 'extra', arg, null, () => {
+            this.txtExtraArgs = this.txtExtraArgs.filter(x => x !== arg);
+            this._renderComposer();
+            this._renderTxtWorkspace();
+          });
+        });
+        this.dom.composerHint.hidden = true;
+        this.dom.composerPresets.textContent = '';
+        this.dom.composerPresets.appendChild(el('span', 'opt-note', '附加参数（仅作用于当前 TXT 生成，单条可删）'));
+        this.dom.btnClearComposer.hidden = this.txtExtraArgs.length === 0;
+        this.dom.liveHitPill.hidden = true;
+        return;
+      }
+
+      // Selector Mode Composer
+      this.dom.liveHitPill.hidden = false;
+      input.placeholder = '输入 Tag、RF 表达式（如 ci_nightANDBGP）或 --exclude / --suite 参数，回车添加…';
+
+      const incHits = new Map((this.evalRes.includeStats || []).map(s => [s.expr, s.count]));
+
+      this.rules.includes.forEach(expr => {
+        const h = incHits.get(expr) ?? 0;
+        insertToken(h === 0 ? 'is-zero' : '', '--include', expr, h, () => this.removeRule('includes', expr));
+      });
+      // Fix #3: Display "--exclude" explicitly instead of "NOT"
+      this.rules.excludes.forEach(expr => {
+        insertToken('is-exc', '--exclude', expr, null, () => this.removeRule('excludes', expr));
+      });
+      this.rules.suites.forEach(expr => {
+        insertToken('', '--suite', expr, null, () => this.removeRule('suites', expr));
+      });
+      this.rules.tests.forEach(expr => {
+        insertToken('', '--test', expr, null, () => this.removeRule('tests', expr));
+      });
+      this.rules.customArgs.forEach(expr => {
+        insertToken('', '', expr, null, () => this.removeRule('customArgs', expr));
+      });
+
+      const hintEl = this.dom.composerHint;
+      if (this.evalRes.hints.length > 0) {
+        const first = this.evalRes.hints[0];
+        hintEl.hidden = false;
+        hintEl.className = `composer-hint${first.warn ? ' is-warn' : ''}`;
+        hintEl.textContent = first.text;
+      } else {
+        hintEl.hidden = true;
+      }
+
+      const pBox = this.dom.composerPresets;
+      pBox.textContent = '';
+      QUICK_PRESETS.forEach(p => {
+        const active = this.rules.includes.includes(p.expr);
+        const b = el('button', `preset-pill${active ? ' active' : ''}`, p.label);
+        b.type = 'button';
+        b.addEventListener('click', () => this.toggleRule('includes', p.expr));
+        pBox.appendChild(b);
+      });
+
+      const totalTokens = rulesToArgs(this.rules).length;
+      this.dom.btnClearComposer.hidden = totalTokens === 0;
+      this.dom.liveHitPill.classList.toggle('has-hits', this.evalRes.matchedCount > 0);
+    }
+
+    _animateHitCounter(target, animate) {
+      if (this.animFrame) cancelAnimationFrame(this.animFrame);
+      if (!animate) {
+        this.displayedHitCount = target;
+        this.dom.liveHitNumber.textContent = target.toLocaleString();
+        this.dom.rightDrawerBadge.textContent = target.toLocaleString();
+        return;
+      }
+      const start = this.displayedHitCount;
+      const diff = target - start;
+      if (diff === 0) {
+        this.dom.liveHitNumber.textContent = target.toLocaleString();
+        this.dom.rightDrawerBadge.textContent = target.toLocaleString();
+        return;
+      }
+      const duration = 140;
+      const t0 = performance.now();
+      const step = (now) => {
+        const p = Math.min(1, (now - t0) / duration);
+        const eased = 1 - Math.pow(1 - p, 3);
+        const val = Math.round(start + diff * eased);
+        this.displayedHitCount = val;
+        this.dom.liveHitNumber.textContent = val.toLocaleString();
+        this.dom.rightDrawerBadge.textContent = val.toLocaleString();
+        if (p < 1) this.animFrame = requestAnimationFrame(step);
+      };
+      this.animFrame = requestAnimationFrame(step);
+    }
+
+    /* ==================== Smart RF Autocomplete (Fix #1: Exact Match First!) ==================== */
+    _updateAutocomplete() {
+      const val = this.dom.composerInput.value;
+      const menu = this.dom.autocompleteMenu;
+      const trimmed = val.trim();
+      this.dom.btnComposerSubmit.disabled = !trimmed;
+
+      if (!trimmed) {
+        menu.hidden = true;
+        this.acItems = [];
+        return;
+      }
+
+      const flagMatch = trimmed.match(/^(--include|-i|--exclude|-e)\s+(.*)$/i);
+      if (trimmed.startsWith('-') && !flagMatch) {
+        menu.hidden = true;
+        this.acItems = [];
+        return;
+      }
+
+      const bodyStr = flagMatch ? flagMatch[2] : trimmed;
+      const flagHead = flagMatch ? `${flagMatch[1]} ` : '';
+
+      let prefixPart = flagHead;
+      let queryPart = bodyStr;
+      const opMatch = bodyStr.match(/^(.*?(?:AND|OR|NOT|&))([A-Za-z0-9_:-]*)$/);
+      if (opMatch) {
+        prefixPart = flagHead + opMatch[1];
+        queryPart = opMatch[2];
+      }
+
+      const qLow = queryPart.toLowerCase();
+      const matches = [];
+      this.model.tagIndex.forEach(entry => {
+        if (entry.category === 'owner') return;
+        if (!this.showMutedTags && entry.category === 'muted') return;
+        if (!qLow || entry.display.toLowerCase().includes(qLow) || entry.norm.includes(normalizeRF(qLow))) {
+          matches.push(entry);
+        }
+      });
+
+      // Fix #1: Exact match ALWAYS ranks #1!
+      matches.sort((a, b) => compareTagEntriesByQuery(a, b, queryPart));
+
+      this.acItems = matches.slice(0, 8).map(m => ({
+        fullValue: prefixPart + m.display,
+        display: m.display,
+        category: m.category,
+        cases: m.runnableCases
+      }));
+      this.acIndex = 0;
+
+      if (!this.acItems.length) {
+        menu.hidden = true;
+        return;
+      }
+
+      menu.textContent = '';
+      this.acItems.forEach((item, idx) => {
+        const row = el('button', `ac-row${idx === 0 ? ' active' : ''}`);
+        row.type = 'button';
+        row.appendChild(el('span', 'ac-tag', item.fullValue));
+        row.appendChild(el('span', 'ac-meta', `${item.category} · ${item.cases} 用例`));
+        row.addEventListener('mousedown', (e) => {
+          e.preventDefault();
+          this._commitComposerText(item.fullValue);
+        });
+        menu.appendChild(row);
+      });
+      menu.hidden = false;
+    }
+
+    _commitComposerText(str) {
+      if (this.shellMode === 'txt') {
+        const extra = parseComposerInput(str, true);
+        if (extra && !this.txtExtraArgs.includes(extra)) {
+          this.txtExtraArgs.push(extra);
+          this._renderComposer();
+          this._renderTxtWorkspace();
+        }
+      } else {
+        const parsed = parseComposerInput(str, false);
+        if (parsed) this.addRule(parsed.bucket, parsed.value);
+      }
+      this.dom.composerInput.value = '';
+      this.dom.btnComposerSubmit.disabled = true;
+      this.dom.autocompleteMenu.hidden = true;
+      this.acItems = [];
+    }
+
+    /* ==================== Complete 1:1 Original TXT Generator Logic ==================== */
+    _collectTxtMergedArgs() {
+      const ordered = { include: [], exclude: [], suite: [], test: [], other: [] };
+      const seen = new Set();
+
+      const ingest = (argLine) => {
+        const cleaned = String(argLine || '').trim();
+        if (!cleaned || seen.has(cleaned)) return;
+        seen.add(cleaned);
+        const parsed = parseCustomArgLine(cleaned);
+        if (!parsed) return;
+        if (parsed.flag === 'include') ordered.include.push(cleaned);
+        else if (parsed.flag === 'exclude') ordered.exclude.push(cleaned);
+        else if (parsed.flag === 'suite') ordered.suite.push(cleaned);
+        else if (parsed.flag === 'test') ordered.test.push(cleaned);
+        else ordered.other.push(cleaned);
+      };
+
+      // 1) Explicit handoff draft item ONLY if checked! (Zero hidden fallback!)
+      if (this.handoffDraftArgs.length > 0 && this.txtSelectedIds.has(DRAFT_ID)) {
+        this.handoffDraftArgs.forEach(ingest);
+      }
+
+      // 2) Checked saved configurations in order
+      this.configs.forEach(cfg => {
+        if (!this.txtSelectedIds.has(cfg.id)) return;
+        (cfg.args || rulesToArgs(cfg.rules)).forEach(ingest);
+      });
+
+      // 3) Extra RF arguments added in TXT mode
+      this.txtExtraArgs.forEach(ingest);
+
+      return {
+        all: [...ordered.include, ...ordered.exclude, ...ordered.suite, ...ordered.test, ...ordered.other],
+        hasSuiteAndInclude: ordered.suite.length > 0 && ordered.include.length > 0
+      };
+    }
+
+    _generateExactYaml() {
+      const ftpPath = this.dom.ftpPath.value.trim();
+      if (!ftpPath) return '';
+
+      let yaml = `ftp_path: ${ftpPath}\n`;
+      const patchPath = this.dom.patchPath.value.trim();
+      if (patchPath) yaml += `patch_path: ${patchPath}\n`;
+      if (this.dom.ftpRing.value === 'all') yaml += `ftp_ring: all\n`;
+      if (this.dom.fileType.value === 'bin') yaml += `file_type: bin\n`;
+
+      const merged = this._collectTxtMergedArgs();
+      if (merged.all.length > 0) {
+        yaml += `args:\n`;
+        merged.all.forEach(arg => { yaml += `- ${arg}\n`; });
+      }
+      return yaml;
+    }
+
+    _renderTxtWorkspace() {
+      if (this.shellMode !== 'txt') return;
+
+      const merged = this._collectTxtMergedArgs();
+      this.dom.txtArgsCountBadge.textContent = `${merged.all.length} args`;
+      this.dom.txtMergeWarn.hidden = !merged.hasSuiteAndInclude;
+
+      const mBox = this.dom.txtMergedArgsBox;
+      mBox.textContent = '';
+      if (merged.all.length === 0) {
+        const empty = el('div', 'opt-note', '未勾选任何配置或附加参数（可直接生成仅含基础部署参数的 .txt 文件，或在左侧勾选配置）。');
+        mBox.appendChild(empty);
+      } else {
+        merged.all.forEach(arg => {
+          const isExtra = this.txtExtraArgs.includes(arg);
+          const row = el('div', `merged-arg-row${isExtra ? ' is-extra' : ''}`);
+          row.appendChild(el('span', '', arg));
+          if (isExtra) {
+            const rm = el('button', 'rule-rm', '×');
+            rm.type = 'button';
+            rm.title = '移除此附加参数';
+            rm.addEventListener('click', () => {
+              this.txtExtraArgs = this.txtExtraArgs.filter(x => x !== arg);
+              this._renderComposer();
+              this._renderTxtWorkspace();
+            });
+            row.appendChild(rm);
+          }
+          mBox.appendChild(row);
+        });
+      }
+
+      // YAML Preview in Right Artifact Panel
+      this.yamlContent = this._generateExactYaml();
+      const codeBox = this.dom.artifactCodeBox;
+      codeBox.textContent = '';
+      if (!this.yamlContent) {
+        codeBox.appendChild(el('span', 'code-empty', '# 请先填写必填项 ftp_path 以实时预览生成的 .txt 内容'));
+        this.dom.btnCopyYaml.disabled = true;
+        this.dom.txtPreviewStatusBadge.textContent = 'Fill in ftp_path';
+      } else {
+        codeBox.textContent = this.yamlContent;
+        this.dom.btnCopyYaml.disabled = false;
+        this.dom.txtPreviewStatusBadge.textContent = 'Preview ready';
+      }
+
+      this.dom.artifactStatsLine.textContent = `${merged.all.length} 条合并参数 · 目标文件 ${this.txtSelectedFiles.length} 个`;
+      this.dom.rightDrawerBadge.textContent = String(this.txtSelectedFiles.length);
+
+      this._updateTxtFileSummary();
+      this._validateTxtForm();
+    }
+
+    _getPredefinedEnvFiles() {
+      return Array.from(this.dom.environmentSelector.querySelectorAll('input[type="checkbox"][data-file]'))
+        .map(cb => cb.dataset.file);
+    }
+
+    _syncTxtFilesFromCheckboxes() {
+      const predefined = new Set(this._getPredefinedEnvFiles());
+      const checked = Array.from(this.dom.environmentSelector.querySelectorAll('input[type="checkbox"][data-file]:checked'))
+        .map(cb => cb.dataset.file);
+      const custom = this.txtSelectedFiles.filter(f => !predefined.has(f));
+      this.txtSelectedFiles = Array.from(new Set([...checked, ...custom]));
+      this._updateTxtFileSummary();
+      this._validateCustomFileInput();
+      this._validateTxtForm();
+      this.dom.artifactStatsLine.textContent = `${this._collectTxtMergedArgs().all.length} 条合并参数 · 目标文件 ${this.txtSelectedFiles.length} 个`;
+      this.dom.rightDrawerBadge.textContent = String(this.txtSelectedFiles.length);
+    }
+
+    _updateTxtFileSummary() {
+      const count = this.txtSelectedFiles.length;
+      this.dom.selectedFilesCount.textContent = String(count);
+      this.dom.btnClearAllFiles.hidden = count === 0;
+
+      const pills = this.dom.selectedFilesPills;
+      pills.textContent = '';
+      if (count === 0) {
+        pills.appendChild(el('span', 'opt-note', '暂未选择环境文件'));
+        return;
+      }
+      this.txtSelectedFiles.forEach(f => {
+        const tok = el('span', 'rule-token');
+        tok.appendChild(el('span', '', f));
+        const rm = el('button', 'rule-rm', '×');
+        rm.type = 'button';
+        rm.addEventListener('click', () => {
+          this.txtSelectedFiles = this.txtSelectedFiles.filter(x => x !== f);
+          this.dom.environmentSelector.querySelectorAll('input[type="checkbox"][data-file]').forEach(cb => {
+            if (cb.dataset.file === f) cb.checked = false;
+          });
+          this._syncTxtFilesFromCheckboxes();
+        });
+        tok.appendChild(rm);
+        pills.appendChild(tok);
+      });
+    }
+
+    _isValidCustomFileName(fileName) {
+      if (!fileName || fileName.length > 50) return false;
+      if (!/^[A-Za-z0-9][A-Za-z0-9._()\- ]*\.txt$/i.test(fileName)) return false;
+      if (this._getPredefinedEnvFiles().includes(fileName)) return false;
+      if (this.txtSelectedFiles.includes(fileName)) return false;
+      return true;
+    }
+
+    _validateCustomFileInput() {
+      let val = this.dom.customFileName.value.trim();
+      if (val && !val.toLowerCase().endsWith('.txt')) val += '.txt';
+      this.dom.btnAddCustomFile.disabled = !this._isValidCustomFileName(val);
+    }
+
+    _addCustomTxtFile() {
+      let val = this.dom.customFileName.value.trim();
+      if (val && !val.toLowerCase().endsWith('.txt')) val += '.txt';
+      if (!this._isValidCustomFileName(val)) {
+        this.toast('文件名不合法、超长或已存在');
+        return;
+      }
+      this.txtSelectedFiles.push(val);
+      this.dom.customFileName.value = '';
+      this._syncTxtFilesFromCheckboxes();
+      this.toast(`已添加自定义环境文件 ${val}`);
+    }
+
+    _validateTxtForm() {
+      const hasFtp = Boolean(this.dom.ftpPath.value.trim());
+      const fCount = this.txtSelectedFiles.length;
+      this.dom.btnGenerateTxtFiles.disabled = !(hasFtp && fCount > 0);
+
+      if (!hasFtp) {
+        this.dom.txtGenerateHint.textContent = '请填写 ftp_path 并至少选择一个目标 .txt 文件。';
+      } else if (fCount === 0) {
+        this.dom.txtGenerateHint.textContent = '请至少勾选或添加一个环境 .txt 文件。';
+      } else {
+        const aCount = this._collectTxtMergedArgs().all.length;
+        this.dom.txtGenerateHint.textContent = aCount > 0
+          ? `就绪：将生成 ${fCount} 个 .txt 文件（含 ${aCount} 条合并 RF 参数）。`
+          : `就绪：将生成 ${fCount} 个 .txt 文件（仅基础部署参数，不含 args）。`;
+      }
+    }
+
+    async _generateTxtFiles() {
+      const content = this._generateExactYaml();
+      if (!content || this.txtSelectedFiles.length === 0) return;
+
+      const saveLoc = document.querySelector('input[name="saveLocation"]:checked').value;
+      this.dom.btnGenerateTxtFiles.disabled = true;
+      this.dom.btnGenerateTxtFiles.textContent = 'Generating...';
+
+      const byteLen = new Blob([content]).size;
+      const results = [];
+
+      try {
+        for (const fileName of this.txtSelectedFiles) {
+          if (saveLoc === 'local') {
+            const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = fileName;
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            results.push({ fileName, originalFileName: fileName, success: true, fileSize: byteLen, message: '已下载到本地' });
+          } else {
+            // Try real server endpoint if reachable on HTTP(S); in offline Demo, simulate server write cleanly
+            let savedReal = false;
+            if (/^https?:$/i.test(window.location.protocol)) {
+              try {
+                const ctrl = new AbortController();
+                const timer = setTimeout(() => ctrl.abort(), 1500);
+                const resp = await fetch('http://10.91.90.109:5000/jenkins/109/api/saveFile', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ fileName, content }),
+                  signal: ctrl.signal
+                });
+                clearTimeout(timer);
+                if (resp.ok) {
+                  const data = await resp.json();
+                  if (data && data.success) {
+                    savedReal = true;
+                    results.push({
+                      fileName: data.fileName || fileName,
+                      originalFileName: fileName,
+                      renamed: Boolean(data.renamed),
+                      success: true,
+                      fileSize: data.fileSize || byteLen,
+                      message: data.warning || data.message || 'Saved to server'
+                    });
+                  }
+                }
+              } catch (_) {}
+            }
+            if (!savedReal) {
+              results.push({
+                fileName,
+                originalFileName: fileName,
+                renamed: false,
+                success: true,
+                fileSize: byteLen,
+                message: 'Demo 离线模式：已模拟写入 ...\\Version to V&V\\AT'
+              });
+            }
+          }
+        }
+        this._openBatchResultModal(results, saveLoc);
+      } finally {
+        this.dom.btnGenerateTxtFiles.textContent = 'Generate TXT Files';
+        this._validateTxtForm();
+      }
+    }
+
+    _openBatchResultModal(results, saveLoc) {
+      const okCount = results.filter(r => r.success).length;
+      const total = results.length;
+      const verb = saveLoc === 'local' ? '下载' : '保存';
+
+      this.dom.dialogTitle.textContent = okCount === total ? 'TXT 文件批量生成完成' : '生成完成（存在异常）';
+      const body = this.dom.dialogBody;
+      const foot = this.dom.dialogFoot;
+      body.textContent = '';
+      foot.textContent = '';
+
+      body.appendChild(el('div', `result-banner ${okCount === total ? 'ok' : 'warn'}`, `成功${verb} ${okCount} / ${total} 个 .txt 文件`));
+
+      results.forEach(r => {
+        const row = el('div', 'manage-row');
+        const label = r.renamed && r.originalFileName ? `${r.originalFileName} → ${r.fileName}` : r.fileName;
+        row.appendChild(el('strong', 'mono', label));
+        row.appendChild(el('span', 'ac-meta', r.success ? `${r.message} (${formatFileSize(r.fileSize)})` : r.message));
+        body.appendChild(row);
+      });
+
+      const okBtn = el('button', 'primary-btn', '确定');
+      okBtn.type = 'button';
+      okBtn.addEventListener('click', () => { this.dom.dialogBackdrop.hidden = true; });
+      foot.appendChild(okBtn);
+      this.dom.dialogBackdrop.hidden = false;
+    }
+
+    /* ==================== Selector Right Panel Output & Matched Cases ==================== */
+    _renderSelectorArtifact() {
+      if (this.shellMode !== 'selector') return;
+      const codeBox = this.dom.artifactCodeBox;
+      const statsLine = this.dom.artifactStatsLine;
+
+      const activeCfg = this._getActiveConfig();
+      const isModifiedExisting = Boolean(activeCfg && rulesToArgs(activeCfg.rules).join('\n') !== rulesToArgs(this.rules).join('\n'));
+      this.dom.btnSaveOrUpdateCfg.textContent = isModifiedExisting ? '更新配置' : '保存配置';
+
+      const args = rulesToArgs(this.rules);
+      codeBox.textContent = '';
+      if (args.length === 0) {
+        codeBox.appendChild(el('span', 'code-empty', '在左侧树中点击 [CI] / [Reg] / Tag，或在底部编辑框输入规则以生成参数。'));
+        this.dom.btnCopyOutput.disabled = true;
+      } else {
+        this.dom.btnCopyOutput.disabled = false;
+        codeBox.textContent = this.outputFormat === 'txt'
+          ? args.map(a => `- ${a}`).join('\n')
+          : `robot ${args.map(formatCliArg).join(' ')} test_suite/`;
+      }
+
+      statsLine.textContent = '';
+      const r = this.evalRes;
+      const leftSpan = el('span', '');
+      leftSpan.appendChild(el('strong', '', r.matchedCount.toLocaleString()));
+      leftSpan.appendChild(document.createTextNode(' 用例 · '));
+      leftSpan.appendChild(el('strong', '', String(r.matchedFilesCount)));
+      leftSpan.appendChild(document.createTextNode(' 文件 · '));
+      leftSpan.appendChild(el('strong', '', String(r.matchedSuitesCount)));
+      leftSpan.appendChild(document.createTextNode(' Suite'));
+      statsLine.appendChild(leftSpan);
+
+      if (r.excludedByDebugCount > 0) {
+        statsLine.appendChild(el('span', '', `(已扣 ${r.excludedByDebugCount} debug)`));
+      }
+
+      this._renderMatchedInspector();
+    }
+
+    _renderMatchedInspector() {
+      const box = this.dom.matchedListContainer;
+      box.textContent = '';
+      const cases = this.evalRes.matchedCases;
+      const q = this.matchedFilter.trim().toLowerCase();
+
+      const filtered = q
+        ? cases.filter(c =>
+            c.name.toLowerCase().includes(q) ||
+            c.fileName.toLowerCase().includes(q) ||
+            c.topSuiteName.toLowerCase().includes(q))
+        : cases;
+
+      this.dom.matchedSubSummary.textContent = `${filtered.length.toLocaleString()} 条`;
+
+      if (!filtered.length) {
+        const note = el('div', 'opt-note', cases.length === 0 ? '暂无命中用例' : '无匹配的筛选结果');
+        note.style.padding = '14px 6px';
+        box.appendChild(note);
+        return;
+      }
+
+      const bySuite = new Map();
+      filtered.forEach(c => {
+        let sm = bySuite.get(c.topSuiteName);
+        if (!sm) { sm = { count: 0, files: new Map() }; bySuite.set(c.topSuiteName, sm); }
+        sm.count += 1;
+        let fl = sm.files.get(c.fileId);
+        if (!fl) { fl = { fileName: c.fileName, fileId: c.fileId, cases: [] }; sm.files.set(c.fileId, fl); }
+        fl.cases.push(c);
+      });
+
+      bySuite.forEach((sData, sName) => {
+        const grp = el('div', 'm-suite-group');
+        const open = Boolean(q) || this.expandedMatchedSuites.has(sName) || bySuite.size <= 2;
+
+        const head = el('button', 'm-suite-head');
+        head.type = 'button';
+        head.appendChild(el('span', '', `${open ? '▾' : '▸'} ${sName}`));
+        head.appendChild(el('span', 'mono tabular', String(sData.count)));
+        head.addEventListener('click', () => {
+          if (open) this.expandedMatchedSuites.delete(sName);
+          else this.expandedMatchedSuites.add(sName);
+          this._renderMatchedInspector();
+        });
+        grp.appendChild(head);
+
+        if (open) {
+          sData.files.forEach(fObj => {
+            const fb = el('div', 'm-file-block');
+            const ft = el('button', 'm-file-title', `${fObj.fileName} (${fObj.cases.length})`);
+            ft.type = 'button';
+            ft.title = '点击在左侧树中展开并定位该文件';
+            ft.addEventListener('click', () => this.revealNodeInTree(fObj.fileId));
+            fb.appendChild(ft);
+
+            fObj.cases.slice(0, 25).forEach(c => {
+              const ci = el('div', 'm-case-item');
+              const nm = el('span', '', c.name);
+              nm.style.overflow = 'hidden';
+              nm.style.textOverflow = 'ellipsis';
+              nm.style.whiteSpace = 'nowrap';
+              ci.appendChild(nm);
+              ci.appendChild(el('span', 'mono tabular', `L${c.line}`));
+              ci.addEventListener('click', () => this.revealNodeInTree(c.id));
+              fb.appendChild(ci);
+            });
+            if (fObj.cases.length > 25) {
+              fb.appendChild(el('div', 'm-case-item', `… 其余 ${fObj.cases.length - 25} 条用例`));
+            }
+            grp.appendChild(fb);
+          });
+        }
+        box.appendChild(grp);
+      });
+    }
+
+    revealNodeInTree(nodeId) {
+      let cur = this.model.nodesById.get(nodeId);
+      if (!cur) return;
+      let p = cur.parentId ? this.model.nodesById.get(cur.parentId) : null;
+      while (p) {
+        this.expandedIds.add(p.id);
+        p = p.parentId ? this.model.nodesById.get(p.parentId) : null;
+      }
+      this.focusedNodeId = nodeId;
+      this._renderTree();
+      const rowEl = this.dom.suiteTreeScroll.querySelector(`.tree-row[data-node-id="${CSS.escape(nodeId)}"]`);
+      if (rowEl) {
+        rowEl.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        rowEl.classList.add('is-flash');
+        setTimeout(() => rowEl.classList.remove('is-flash'), 900);
+      }
+    }
+
+    /* ==================== 3-Page Shell Mode Switching ==================== */
+    setShellMode(mode, viaSendToTxt) {
+      if (mode === 'txt' && viaSendToTxt) {
+        const curArgs = rulesToArgs(this.rules);
+        const activeCfg = this._getActiveConfig();
+        const isCleanSaved = Boolean(activeCfg && rulesToArgs(activeCfg.rules).join('\n') === curArgs.join('\n'));
+        if (isCleanSaved) {
+          this.txtSelectedIds.add(activeCfg.id);
+          this.handoffDraftArgs = [];
+          this.txtSelectedIds.delete(DRAFT_ID);
+        } else if (curArgs.length > 0) {
+          this.handoffDraftArgs = curArgs;
+          this.txtSelectedIds.add(DRAFT_ID);
+        }
+      }
+
+      this.shellMode = mode;
+      document.querySelectorAll('.shell-tab').forEach(b => b.classList.toggle('active', b.dataset.shell === mode));
+
+      const isSel = mode === 'selector';
+      const isTxt = mode === 'txt';
+      const isTree = mode === 'tree';
+
+      // Left Rail Controls
+      this.dom.railConfigControls.hidden = isTree;
+      this.dom.cfgListContainer.hidden = isTree;
+      this.dom.selectorRailBtns.hidden = !isSel;
+      this.dom.txtRailBtns.hidden = !isTxt;
+      this.dom.txtSortRow.hidden = !isTxt;
+      if (isTree) this.dom.cfgPagination.hidden = true;
+
+      // Topbar Controls
+      this.dom.treeTopFilters.hidden = isTxt;
+      this.dom.txtTopTitle.hidden = !isTxt;
+      this.dom.btnToggleMuted.hidden = isTxt;
+      this.dom.btnExpandTop.hidden = isTxt;
+      this.dom.btnToggleRight.hidden = isTree;
+      this.dom.rightToggleLabel.textContent = isTxt ? '预览/生成' : '产出';
+
+      // Center Stage
+      this.dom.suiteTreeScroll.hidden = isTxt;
+      this.dom.txtStageScroll.hidden = !isTxt;
+      this.dom.composerDock.hidden = isTree;
+
+      // Right Panel
+      if (isTree) {
+        this.dom.workbench.classList.add('right-collapsed');
+      } else if (window.innerWidth >= 1280 || isTxt) {
+        this.dom.workbench.classList.remove('right-collapsed');
+      }
+      if (isTxt) this.dom.workbench.classList.remove('left-collapsed');
+
+      this.dom.artifactHeaderTitle.textContent = isTxt ? 'YAML Format (.txt)' : '产出';
+      this.dom.outputFmtSwitch.hidden = !isSel;
+      this.dom.txtPreviewStatusBadge.hidden = !isTxt;
+      this.dom.selectorCtaRow.hidden = !isSel;
+      this.dom.txtCopyRow.hidden = !isTxt;
+      this.dom.matchedInspector.hidden = !isSel;
+      this.dom.txtRightControls.hidden = !isTxt;
+      this.dom.artifactCodeBox.style.maxHeight = isTxt ? '220px' : '172px';
+
+      this.refreshAll(false);
+    }
+
+    /* ==================== Copy with Manual Copy Fallback Modal ==================== */
+    async copyTextWithFallback(text, successToast) {
+      if (!text) return;
+      if (navigator.clipboard && window.isSecureContext) {
+        try {
+          await navigator.clipboard.writeText(text);
+          this.toast(successToast);
+          return;
+        } catch (_) {}
+      }
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      let ok = false;
+      try { ok = document.execCommand('copy'); } catch (_) { ok = false; }
+      document.body.removeChild(ta);
+      if (ok) {
+        this.toast(successToast);
+      } else {
+        this._openManualCopyModal(text);
+      }
+    }
+
+    _openManualCopyModal(text) {
+      this.dom.dialogTitle.textContent = '手动复制内容 (Ctrl+C)';
+      const body = this.dom.dialogBody;
+      const foot = this.dom.dialogFoot;
+      body.textContent = '';
+      foot.textContent = '';
+
+      body.appendChild(el('div', 'opt-note', '当前环境剪贴板受限，请按 Ctrl+C 复制以下内容：'));
+      const ta = el('textarea', 'field-input mono');
+      ta.style.height = '160px';
+      ta.style.padding = '8px';
+      ta.readOnly = true;
+      ta.value = text;
+      body.appendChild(ta);
+
+      const close = el('button', 'primary-btn', '完成');
+      close.type = 'button';
+      close.addEventListener('click', () => { this.dom.dialogBackdrop.hidden = true; });
+      foot.appendChild(close);
+      this.dom.dialogBackdrop.hidden = false;
+      ta.focus();
+      ta.select();
+    }
+
+    /* ==================== Ctrl+K Command Palette (Fix #1: Exact Match First!) ==================== */
+    openPalette() {
+      this.dom.paletteBackdrop.hidden = false;
+      this.dom.paletteInput.value = '';
+      this._renderPaletteList();
+      this.dom.paletteInput.focus();
+    }
+
+    _renderPaletteList() {
+      const q = this.dom.paletteInput.value.trim();
+      const qLow = q.toLowerCase();
+      const all = [];
+      this.model.tagIndex.forEach(e => {
+        if (e.category === 'owner') return;
+        if (!this.showMutedTags && e.category === 'muted') return;
+        if (!qLow || e.display.toLowerCase().includes(qLow) || e.norm.includes(normalizeRF(qLow))) {
+          all.push(e);
+        }
+      });
+      all.sort((a, b) => compareTagEntriesByQuery(a, b, q));
+      this.paletteItems = all.slice(0, 40);
+      this.paletteIndex = 0;
+
+      const list = this.dom.paletteList;
+      list.textContent = '';
+      this.paletteItems.forEach((item, idx) => {
+        const row = el('button', `palette-item${idx === 0 ? ' active' : ''}`);
+        row.type = 'button';
+        row.appendChild(el('span', 'mono', item.display));
+        row.appendChild(el('span', 'ac-meta', `${item.category} · ${item.runnableCases} 用例 · ${item.topSuites.size} Suite`));
+        row.addEventListener('click', (e) => {
+          this._applyPaletteTag(item.display, e.shiftKey ? 'exclude' : 'include');
+        });
+        list.appendChild(row);
+      });
+    }
+
+    _applyPaletteTag(tagDisplay, mode) {
+      if (this.shellMode === 'txt') {
+        const arg = mode === 'exclude' ? `--exclude ${tagDisplay}` : `--include ${tagDisplay}`;
+        if (!this.txtExtraArgs.includes(arg)) this.txtExtraArgs.push(arg);
+        this._renderComposer();
+        this._renderTxtWorkspace();
+      } else {
+        if (mode === 'exclude') this.addRule('excludes', tagDisplay);
+        else this.addRule('includes', tagDisplay);
+      }
+      this.dom.paletteBackdrop.hidden = true;
+    }
+
+    /* ==================== Full Config Modals: Save / Update / Rename / Delete / History / Import-Export ==================== */
+    _suggestName() {
+      const parts = (this.rules.includes || []).slice(0, 2).map(s =>
+        s.replace(/ci_nightAND/ig, 'ci-').replace(/regressionAND/ig, 'reg-').replace(/[^A-Za-z0-9_-]+/g, '-').toLowerCase()
+      );
+      const stamp = new Date().toISOString().slice(5, 10).replace('-', '');
+      return (parts.length ? parts.join('-') : 'custom-rf') + '-' + stamp;
+    }
+
+    _openSaveNewModal() {
+      this.dom.dialogTitle.textContent = '保存为新配置';
+      const body = this.dom.dialogBody;
+      const foot = this.dom.dialogFoot;
+      body.textContent = '';
+      foot.textContent = '';
+
+      const g1 = el('div', 'field-group');
+      g1.appendChild(el('label', 'field-label', '配置名称'));
+      const nameIn = el('input', 'field-input mono');
+      nameIn.value = this._suggestName();
+      g1.appendChild(nameIn);
+
+      const g2 = el('div', 'field-group');
+      g2.appendChild(el('label', 'field-label', '描述说明（可选）'));
+      const descIn = el('input', 'field-input');
+      descIn.placeholder = '例如：BGP 与 L2ACL 夜间门禁';
+      g2.appendChild(descIn);
+
+      body.appendChild(g1);
+      body.appendChild(g2);
+      body.appendChild(el('div', 'diff-box', rulesToArgs(this.rules).join('\n') || '(空规则)'));
+
+      const cancel = el('button', 'secondary-btn', '取消');
+      cancel.type = 'button';
+      cancel.addEventListener('click', () => { this.dom.dialogBackdrop.hidden = true; });
+
+      const ok = el('button', 'primary-btn', '确认保存');
+      ok.type = 'button';
+      ok.addEventListener('click', () => {
+        const nm = nameIn.value.trim();
+        if (!nm) { this.toast('请输入配置名称'); return; }
+        if (this.configs.some(c => c.name === nm)) { this.toast('该配置名称已存在'); return; }
+        const now = new Date().toISOString();
+        const curArgs = rulesToArgs(this.rules);
+        const newCfg = normalizeConfig({
+          id: 'cfg-' + Date.now(),
+          schemaVersion: 2,
+          name: nm,
+          description: descIn.value.trim(),
+          createdAt: now,
+          updatedAt: now,
+          rules: JSON.parse(JSON.stringify(this.rules)),
+          args: curArgs,
+          modificationHistory: [{ timestamp: now, modifier: 'Current User', reason: '新建配置', addedArgs: curArgs, removedArgs: [] }]
+        });
+        this.configs.unshift(newCfg);
+        this.activeConfigId = newCfg.id;
+        this._persistConfigs();
+        this.dom.dialogBackdrop.hidden = true;
+        this.refreshAll(false);
+        this.toast(`已保存配置 "${nm}"`);
+      });
+
+      foot.appendChild(cancel);
+      foot.appendChild(ok);
+      this.dom.dialogBackdrop.hidden = false;
+      nameIn.focus();
+    }
+
+    _openUpdateModal(cfg) {
+      this.dom.dialogTitle.textContent = `更新配置 — ${cfg.name}`;
+      const body = this.dom.dialogBody;
+      const foot = this.dom.dialogFoot;
+      body.textContent = '';
+      foot.textContent = '';
+
+      const oldArgs = cfg.args || rulesToArgs(cfg.rules);
+      const newArgs = rulesToArgs(this.rules);
+      const added = newArgs.filter(a => !oldArgs.includes(a));
+      const removed = oldArgs.filter(a => !newArgs.includes(a));
+
+      const diffBox = el('div', 'diff-box');
+      added.forEach(a => diffBox.appendChild(el('div', 'diff-add', `+ ${a}`)));
+      removed.forEach(r => diffBox.appendChild(el('div', 'diff-rem', `- ${r}`)));
+      body.appendChild(diffBox);
+
+      const gMod = el('div', 'field-group');
+      gMod.appendChild(el('label', 'field-label', '修改人'));
+      const modIn = el('input', 'field-input');
+      modIn.value = 'QA Engineer';
+      gMod.appendChild(modIn);
+
+      const gNote = el('div', 'field-group');
+      gNote.appendChild(el('label', 'field-label', '变更原因'));
+      const noteIn = el('input', 'field-input');
+      noteIn.placeholder = '记录本次规则调整说明…';
+      gNote.appendChild(noteIn);
+
+      body.appendChild(gMod);
+      body.appendChild(gNote);
+
+      const cancel = el('button', 'secondary-btn', '取消');
+      cancel.type = 'button';
+      cancel.addEventListener('click', () => { this.dom.dialogBackdrop.hidden = true; });
+
+      const ok = el('button', 'primary-btn', '保存变更');
+      ok.type = 'button';
+      ok.addEventListener('click', () => {
+        const now = new Date().toISOString();
+        cfg.schemaVersion = 2;
+        cfg.rules = JSON.parse(JSON.stringify(this.rules));
+        cfg.args = newArgs;
+        cfg.updatedAt = now;
+        cfg.modificationHistory = cfg.modificationHistory || [];
+        cfg.modificationHistory.unshift({
+          timestamp: now,
+          modifier: modIn.value.trim() || 'User',
+          reason: noteIn.value.trim() || `新增 ${added.length} 项，移除 ${removed.length} 项`,
+          addedArgs: added,
+          removedArgs: removed
+        });
+        this._persistConfigs();
+        this.dom.dialogBackdrop.hidden = true;
+        this.refreshAll(false);
+        this.toast(`配置 "${cfg.name}" 已更新`);
+      });
+
+      foot.appendChild(cancel);
+      foot.appendChild(ok);
+      this.dom.dialogBackdrop.hidden = false;
+      noteIn.focus();
+    }
+
+    _openRenameModal(cfg) {
+      this.dom.dialogTitle.textContent = `重命名配置 — ${cfg.name}`;
+      const body = this.dom.dialogBody;
+      const foot = this.dom.dialogFoot;
+      body.textContent = '';
+      foot.textContent = '';
+
+      const g = el('div', 'field-group');
+      g.appendChild(el('label', 'field-label', '新配置名称'));
+      const nameIn = el('input', 'field-input mono');
+      nameIn.value = cfg.name;
+      g.appendChild(nameIn);
+      body.appendChild(g);
+
+      const cancel = el('button', 'secondary-btn', '取消');
+      cancel.type = 'button';
+      cancel.addEventListener('click', () => { this.dom.dialogBackdrop.hidden = true; });
+
+      const ok = el('button', 'primary-btn', '确认重命名');
+      ok.type = 'button';
+      ok.addEventListener('click', () => {
+        const trimmed = nameIn.value.trim();
+        if (!trimmed || trimmed === cfg.name) { this.dom.dialogBackdrop.hidden = true; return; }
+        if (this.configs.some(c => c.name === trimmed && c.id !== cfg.id)) {
+          this.toast('该配置名称已存在');
+          return;
+        }
+        cfg.name = trimmed;
+        cfg.updatedAt = new Date().toISOString();
+        this._persistConfigs();
+        this.dom.dialogBackdrop.hidden = true;
+        this._renderLeftConfigList();
+        this.toast('配置已重命名');
+      });
+
+      foot.appendChild(cancel);
+      foot.appendChild(ok);
+      this.dom.dialogBackdrop.hidden = false;
+      nameIn.focus();
+      nameIn.select();
+    }
+
+    _openDeleteConfirmModal(cfg) {
+      this.dom.dialogTitle.textContent = '删除配置确认';
+      const body = this.dom.dialogBody;
+      const foot = this.dom.dialogFoot;
+      body.textContent = '';
+      foot.textContent = '';
+
+      body.appendChild(el('div', '', `确定要永久删除配置 "${cfg.name}" 吗？此操作无法撤销。`));
+
+      const cancel = el('button', 'secondary-btn', '取消');
+      cancel.type = 'button';
+      cancel.addEventListener('click', () => { this.dom.dialogBackdrop.hidden = true; });
+
+      const ok = el('button', 'primary-btn', '确认删除');
+      ok.type = 'button';
+      ok.addEventListener('click', () => {
+        this.configs = this.configs.filter(c => c.id !== cfg.id);
+        this.pinnedIds = this.pinnedIds.filter(id => id !== cfg.id);
+        this.txtSelectedIds.delete(cfg.id);
+        if (this.activeConfigId === cfg.id) this.activeConfigId = null;
+        this._persistConfigs();
+        this.dom.dialogBackdrop.hidden = true;
+        this.refreshAll(false);
+        this.toast(`已删除配置 "${cfg.name}"`);
+      });
+
+      foot.appendChild(cancel);
+      foot.appendChild(ok);
+      this.dom.dialogBackdrop.hidden = false;
+    }
+
+    _openHistoryModal(cfg) {
+      this.dom.dialogTitle.textContent = `修改记录 — ${cfg.name}`;
+      const body = this.dom.dialogBody;
+      const foot = this.dom.dialogFoot;
+      body.textContent = '';
+      foot.textContent = '';
+
+      const hist = cfg.modificationHistory || [];
+      if (!hist.length) {
+        body.appendChild(el('div', 'opt-note', '暂无修改历史记录'));
+      } else {
+        hist.forEach(h => {
+          const box = el('div', 'diff-box');
+          box.appendChild(el('div', '', `${(h.timestamp || '').slice(0, 16).replace('T', ' ')} · ${h.modifier || 'User'}`));
+          if (h.reason) box.appendChild(el('div', 'ac-meta', h.reason));
+          (h.addedArgs || []).forEach(a => box.appendChild(el('div', 'diff-add', `+ ${a}`)));
+          (h.removedArgs || []).forEach(r => box.appendChild(el('div', 'diff-rem', `- ${r}`)));
+          body.appendChild(box);
+        });
+      }
+
+      const close = el('button', 'primary-btn', '关闭');
+      close.type = 'button';
+      close.addEventListener('click', () => { this.dom.dialogBackdrop.hidden = true; });
+      foot.appendChild(close);
+      this.dom.dialogBackdrop.hidden = false;
+    }
+
+    /** Fix #4: Full Import / Export / Single Export / Replace / Delete Modal */
+    _openManageModal() {
+      this.dom.dialogTitle.textContent = '配置批量管理与导入导出（兼容 v1 / v2）';
+      const body = this.dom.dialogBody;
+      const foot = this.dom.dialogFoot;
+      body.textContent = '';
+      foot.textContent = '';
+
+      const topBar = el('div', 'rail-btn-row');
+      const btnExpAll = el('button', 'secondary-btn', '导出全部 JSON');
+      btnExpAll.type = 'button';
+      btnExpAll.addEventListener('click', () => {
+        this._downloadJson(`rf-tag-configs-${new Date().toISOString().slice(0, 10)}.json`, {
+          version: '2.0',
+          exportDate: new Date().toISOString(),
+          configs: this.configs
+        });
+        this.toast('已导出全部配置');
+      });
+
+      const btnImpAll = el('button', 'secondary-btn', '批量导入合并');
+      btnImpAll.type = 'button';
+      btnImpAll.addEventListener('click', () => this.dom.importAllInput.click());
+
+      const btnImpSingle = el('button', 'secondary-btn', '导入单个新配置');
+      btnImpSingle.type = 'button';
+      btnImpSingle.addEventListener('click', () => this.dom.importSingleInput.click());
+
+      topBar.appendChild(btnExpAll);
+      topBar.appendChild(btnImpAll);
+      topBar.appendChild(btnImpSingle);
+      body.appendChild(topBar);
+
+      this.configs.forEach(cfg => {
+        const row = el('div', 'manage-row');
+        const info = el('div', '');
+        const nm = el('div', 'mono', cfg.name + (cfg.schemaVersion === 1 ? ' [v1]' : ''));
+        nm.style.fontWeight = '600';
+        info.appendChild(nm);
+        info.appendChild(el('div', 'opt-note', `${(cfg.args || rulesToArgs(cfg.rules)).length} args · ${cfg.description || '无描述'}`));
+        row.appendChild(info);
+
+        const acts = el('div', 'cfg-dirty-actions');
+        const bExp = el('button', 'micro-link', '导出');
+        bExp.type = 'button';
+        bExp.addEventListener('click', () => {
+          const safe = cfg.name.replace(/[^a-zA-Z0-9_-]/g, '_');
+          this._downloadJson(`config-${safe}.json`, { version: '2.0', type: 'single_config', config: cfg });
+        });
+
+        const bRep = el('button', 'micro-link', '覆盖导入');
+        bRep.type = 'button';
+        bRep.addEventListener('click', () => {
+          this.pendingReplaceId = cfg.id;
+          this.dom.importReplaceInput.click();
+        });
+
+        const bDel = el('button', 'micro-link', '删除');
+        bDel.type = 'button';
+        bDel.addEventListener('click', () => this._openDeleteConfirmModal(cfg));
+
+        acts.appendChild(bExp);
+        acts.appendChild(bRep);
+        acts.appendChild(bDel);
+        row.appendChild(acts);
+        body.appendChild(row);
+      });
+
+      const close = el('button', 'primary-btn', '完成');
+      close.type = 'button';
+      close.addEventListener('click', () => { this.dom.dialogBackdrop.hidden = true; });
+      foot.appendChild(close);
+      this.dom.dialogBackdrop.hidden = false;
+    }
+
+    _downloadJson(filename, payload) {
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    async _handleImportJsonFile(file, mode) {
+      if (!file) return;
+      try {
+        const parsed = JSON.parse(await file.text());
+        if (mode === 'all') {
+          const arr = Array.isArray(parsed.configs) ? parsed.configs : (parsed.config ? [parsed.config] : null);
+          if (!arr) throw new Error('无效的配置文件格式');
+          let added = 0;
+          arr.forEach(raw => {
+            const c = normalizeConfig(raw);
+            if (c && c.name && !this.configs.some(x => x.name === c.name)) {
+              c.id = 'cfg-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
+              c.updatedAt = new Date().toISOString();
+              this.configs.push(c);
+              added += 1;
+            }
+          });
+          this._persistConfigs();
+          this.refreshAll(false);
+          this._openManageModal();
+          this.toast(added > 0 ? `成功导入 ${added} 个配置` : '无新增配置（同名已跳过）');
+        } else {
+          const singleRaw = parsed.config || (Array.isArray(parsed.configs) && parsed.configs.length === 1 ? parsed.configs[0] : parsed);
+          const c = normalizeConfig(singleRaw);
+          if (!c || (!c.rules && !c.args)) throw new Error('无法解析单个配置');
+
+          if (mode === 'replace' && this.pendingReplaceId) {
+            const idx = this.configs.findIndex(x => x.id === this.pendingReplaceId);
+            if (idx >= 0) {
+              c.id = this.configs[idx].id;
+              c.name = c.name || this.configs[idx].name;
+              c.updatedAt = new Date().toISOString();
+              this.configs[idx] = c;
+            }
+            this.pendingReplaceId = null;
+          } else {
+            let base = c.name || 'imported-config';
+            let nm = base;
+            let k = 1;
+            while (this.configs.some(x => x.name === nm)) nm = `${base}-${k++}`;
+            c.name = nm;
+            c.id = 'cfg-' + Date.now();
+            c.updatedAt = new Date().toISOString();
+            this.configs.unshift(c);
+          }
+          this._persistConfigs();
+          this.refreshAll(false);
+          this._openManageModal();
+          this.toast(`配置 "${c.name}" 导入成功`);
+        }
+      } catch (err) {
+        this.toast(`导入失败：${err.message}`);
+      }
+    }
+
+    toast(msg) {
+      const t = el('div', 'toast-msg', msg);
+      this.dom.toastWrap.appendChild(t);
+      setTimeout(() => t.remove(), 2300);
+    }
+
+    refreshAll(animateCount) {
+      this.evalRes = evaluateRules(this.model, this.rules);
+      this._renderLeftConfigList();
+      this._renderTree();
+      this._renderComposer();
+      if (this.shellMode === 'txt') {
+        this._renderTxtWorkspace();
+      } else {
+        this._animateHitCounter(this.evalRes.matchedCount, animateCount);
+        this._renderSelectorArtifact();
+      }
+    }
+
+    /* ==================== Event Wiring & Keyboard Shortcuts ==================== */
+    _bindEvents() {
+      this.dom.btnToggleLeft.addEventListener('click', () => {
+        this.dom.workbench.classList.toggle('left-collapsed');
+      });
+
+      document.querySelectorAll('[data-shell]').forEach(btn => {
+        btn.addEventListener('click', () => this.setShellMode(btn.dataset.shell, false));
+      });
+      document.querySelectorAll('[data-shell-jump]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          this.dom.workbench.classList.remove('left-collapsed');
+          this.setShellMode(btn.dataset.shellJump, false);
+        });
+      });
+
+      this.dom.btnNewBlankConfig.addEventListener('click', () => {
+        this.activeConfigId = null;
+        this.rules = { includes: [], excludes: [], suites: [], tests: [], customArgs: [] };
+        this.refreshAll(true);
+        this.dom.composerInput.focus();
+      });
+
+      this.dom.btnOpenManage.addEventListener('click', () => this._openManageModal());
+
+      this.dom.btnRefreshConfigs.addEventListener('click', () => {
+        this.configs = this._loadConfigs();
+        this.pinnedIds = this._loadPins();
+        this._renderLeftConfigList();
+        this._renderTxtWorkspace();
+        this.toast('配置列表已刷新');
+      });
+
+      this.dom.cfgSearchInput.addEventListener('input', () => {
+        this.cfgSearch = this.dom.cfgSearchInput.value;
+        this.dom.btnClearCfgSearch.hidden = !this.cfgSearch;
+        this.cfgPage = 1;
+        this._renderLeftConfigList();
+      });
+      this.dom.btnClearCfgSearch.addEventListener('click', () => {
+        this.dom.cfgSearchInput.value = '';
+        this.cfgSearch = '';
+        this.dom.btnClearCfgSearch.hidden = true;
+        this.cfgPage = 1;
+        this._renderLeftConfigList();
+      });
+
+      this.dom.cfgSortSelect.addEventListener('change', () => {
+        const [by, ord] = this.dom.cfgSortSelect.value.split(':');
+        this.cfgSortBy = by;
+        this.cfgSortOrder = ord;
+        this.cfgPage = 1;
+        this._renderLeftConfigList();
+      });
+
+      // Import file inputs
+      this.dom.importAllInput.addEventListener('change', (e) => {
+        this._handleImportJsonFile(e.target.files[0], 'all');
+        e.target.value = '';
+      });
+      this.dom.importSingleInput.addEventListener('change', (e) => {
+        this._handleImportJsonFile(e.target.files[0], 'single');
+        e.target.value = '';
+      });
+      this.dom.importReplaceInput.addEventListener('change', (e) => {
+        this._handleImportJsonFile(e.target.files[0], 'replace');
+        e.target.value = '';
+      });
+
+      // Top bar filters
+      this.dom.teamTabs.addEventListener('click', (e) => {
+        const btn = e.target.closest('.team-btn');
+        if (!btn) return;
+        this.teamFilter = btn.dataset.team;
+        this.dom.teamTabs.querySelectorAll('.team-btn').forEach(b => b.classList.toggle('active', b === btn));
+        this._renderTree();
+      });
+
+      this.dom.ownerSelect.addEventListener('change', () => {
+        this.ownerFilter = this.dom.ownerSelect.value;
+        this._renderTree();
+      });
+
+      this.dom.treeSearchInput.addEventListener('input', () => {
+        this.searchTerm = this.dom.treeSearchInput.value;
+        const has = Boolean(this.searchTerm);
+        this.dom.searchKbdHint.hidden = has;
+        this.dom.btnClearSearch.hidden = !has;
+        this._renderTree();
+      });
+      this.dom.btnClearSearch.addEventListener('click', () => {
+        this.dom.treeSearchInput.value = '';
+        this.searchTerm = '';
+        this.dom.searchKbdHint.hidden = false;
+        this.dom.btnClearSearch.hidden = true;
+        this._renderTree();
+      });
+
+      this.dom.btnOpenPalette.addEventListener('click', () => this.openPalette());
+
+      this.dom.btnToggleMuted.addEventListener('click', () => {
+        this.showMutedTags = !this.showMutedTags;
+        this.dom.btnToggleMuted.classList.toggle('active', this.showMutedTags);
+        this._renderTree();
+      });
+
+      this.dom.btnExpandTop.addEventListener('click', () => {
+        const allOpen = this.model.rootNodes.every(n => this.expandedIds.has(n.id));
+        if (allOpen) {
+          this.expandedIds.clear();
+          this.dom.btnExpandTop.textContent = '展开一级';
+        } else {
+          this.model.rootNodes.forEach(n => this.expandedIds.add(n.id));
+          this.dom.btnExpandTop.textContent = '收起全部';
+        }
+        this._renderTree();
+      });
+
+      this.dom.btnThemeToggle.addEventListener('click', () => {
+        this.dark = !this.dark;
+        this._applyTheme();
+      });
+
+      this.dom.btnToggleRight.addEventListener('click', () => {
+        this.dom.workbench.classList.toggle('right-collapsed');
+      });
+      this.dom.btnCloseRight.addEventListener('click', () => {
+        this.dom.workbench.classList.add('right-collapsed');
+      });
+
+      // Fix #6: Persist shortcut strip dismissal
+      this.dom.btnDismissStrip.addEventListener('click', () => {
+        this.dom.shortcutStrip.hidden = true;
+        try { localStorage.setItem(STORAGE_HIDE_HINT_KEY, '1'); } catch (_) {}
+      });
+
+      // Tree Delegated Clicks
+      this.dom.suiteTreeScroll.addEventListener('click', (e) => {
+        const actEl = e.target.closest('[data-action]');
+        if (!actEl) return;
+        const action = actEl.dataset.action;
+        const nodeId = actEl.dataset.nodeId;
+        this.focusedNodeId = nodeId || this.focusedNodeId;
+
+        if (action === 'toggle-expand') {
+          if (this.expandedIds.has(nodeId)) this.expandedIds.delete(nodeId);
+          else this.expandedIds.add(nodeId);
+          this._renderTree();
+        } else if (action === 'row-focus') {
+          this._renderTree();
+        } else if (action === 'click-tag') {
+          e.stopPropagation();
+          this._handleTagClick(actEl.dataset.tag, nodeId, actEl, e.shiftKey);
+        } else if (action === 'toggle-owner') {
+          e.stopPropagation();
+          const ok = actEl.dataset.ownerKey;
+          this.ownerFilter = this.ownerFilter === ok ? '' : ok;
+          this.dom.ownerSelect.value = this.ownerFilter;
+          this._renderTree();
+        } else if (action === 'quick-level') {
+          e.stopPropagation();
+          this._handleQuickLevel(nodeId, actEl.dataset.level, actEl);
+        } else if (action === 'toggle-suite') {
+          e.stopPropagation();
+          const node = this.model.nodesById.get(nodeId);
+          if (node) this.toggleRule('suites', this._shortSuiteExpr(node));
+        } else if (action === 'toggle-test') {
+          e.stopPropagation();
+          const node = this.model.nodesById.get(nodeId);
+          if (node) this.toggleRule('tests', this._shortTestExpr(node));
+        }
+      });
+
+      // TXT Generator Parameters & Environment Files Events
+      ['ftpPath', 'patchPath', 'ftpRing', 'fileType'].forEach(id => {
+        this.dom[id].addEventListener('input', () => this._renderTxtWorkspace());
+        this.dom[id].addEventListener('change', () => this._renderTxtWorkspace());
+      });
+
+      this.dom.environmentSelector.addEventListener('click', (e) => {
+        const tog = e.target.closest('[data-env-toggle]');
+        if (tog) {
+          const grp = tog.closest('.env-group');
+          const body = grp.querySelector('.env-body');
+          const caret = tog.querySelector('.env-caret');
+          const willOpen = body.hidden;
+          body.hidden = !willOpen;
+          caret.textContent = willOpen ? '▾' : '▸';
+          return;
+        }
+        const batch = e.target.closest('[data-env-batch]');
+        if (batch) {
+          const env = batch.dataset.envBatch;
+          const grp = batch.closest('.env-group');
+          const body = grp.querySelector('.env-body');
+          const caret = grp.querySelector('.env-caret');
+          body.hidden = false;
+          caret.textContent = '▾';
+
+          const cbs = Array.from(grp.querySelectorAll('input[type="checkbox"][data-file]'));
+          if (env === 'at') {
+            // Exact original AT "Select Default" behavior: 104.txt, 105.txt, 106.txt
+            const defs = new Set(['104.txt', '105.txt', '106.txt']);
+            const defCbs = cbs.filter(cb => defs.has(cb.dataset.file));
+            const allDefChecked = defCbs.every(cb => cb.checked);
+            cbs.forEach(cb => { cb.checked = false; });
+            if (!allDefChecked) defCbs.forEach(cb => { cb.checked = true; });
+          } else {
+            const allChecked = cbs.every(cb => cb.checked);
+            cbs.forEach(cb => { cb.checked = !allChecked; });
+          }
+          this._syncTxtFilesFromCheckboxes();
+        }
+      });
+
+      this.dom.environmentSelector.addEventListener('change', (e) => {
+        if (e.target.matches('input[type="checkbox"][data-file]')) {
+          this._syncTxtFilesFromCheckboxes();
+        }
+      });
+
+      this.dom.customFileName.addEventListener('input', () => this._validateCustomFileInput());
+      this.dom.customFileName.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          this._addCustomTxtFile();
+        }
+      });
+      this.dom.btnAddCustomFile.addEventListener('click', () => this._addCustomTxtFile());
+
+      this.dom.btnClearAllFiles.addEventListener('click', () => {
+        this.txtSelectedFiles = [];
+        this.dom.environmentSelector.querySelectorAll('input[type="checkbox"][data-file]').forEach(cb => { cb.checked = false; });
+        this._syncTxtFilesFromCheckboxes();
+      });
+
+      this.dom.btnCopyYaml.addEventListener('click', () => {
+        this.copyTextWithFallback(this.yamlContent, 'YAML 预览内容已复制');
+      });
+      this.dom.btnGenerateTxtFiles.addEventListener('click', () => this._generateTxtFiles());
+
+      // Shared Bottom Composer Events
+      this.dom.composerBox.addEventListener('click', (e) => {
+        if (e.target === this.dom.composerBox || e.target === this.dom.composerTokensFlow) {
+          this.dom.composerInput.focus();
+        }
+      });
+      this.dom.composerInput.addEventListener('input', () => this._updateAutocomplete());
+
+      this.dom.composerInput.addEventListener('keydown', (e) => {
+        const menuOpen = !this.dom.autocompleteMenu.hidden && this.acItems.length > 0;
+        if (e.key === 'ArrowDown' && menuOpen) {
+          e.preventDefault();
+          this.acIndex = (this.acIndex + 1) % this.acItems.length;
+          this._highlightAcRow();
+        } else if (e.key === 'ArrowUp' && menuOpen) {
+          e.preventDefault();
+          this.acIndex = (this.acIndex - 1 + this.acItems.length) % this.acItems.length;
+          this._highlightAcRow();
+        } else if (e.key === 'Tab' && menuOpen) {
+          e.preventDefault();
+          this.dom.composerInput.value = this.acItems[this.acIndex].fullValue;
+          this._updateAutocomplete();
+        } else if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
+          e.preventDefault();
+          if (menuOpen && this.acItems[this.acIndex]) {
+            const raw = this.dom.composerInput.value.trim();
+            const chosen = this.acItems[this.acIndex].fullValue;
+            this._commitComposerText(normalizeRF(raw) === normalizeRF(chosen) ? raw : chosen);
+          } else if (this.dom.composerInput.value.trim()) {
+            this._commitComposerText(this.dom.composerInput.value.trim());
+          }
+        } else if (e.key === 'Backspace' && !this.dom.composerInput.value) {
+          if (this.shellMode === 'txt') {
+            if (this.txtExtraArgs.length > 0) {
+              this.txtExtraArgs.pop();
+              this._renderComposer();
+              this._renderTxtWorkspace();
+            }
+          } else {
+            for (const b of ['customArgs', 'tests', 'suites', 'excludes', 'includes']) {
+              if (this.rules[b].length > 0) {
+                this.rules[b].pop();
+                this.refreshAll(true);
+                break;
+              }
+            }
+          }
+        } else if (e.key === 'Escape') {
+          this.dom.autocompleteMenu.hidden = true;
+        }
+      });
+
+      this.dom.btnComposerSubmit.addEventListener('click', () => {
+        if (this.dom.composerInput.value.trim()) this._commitComposerText(this.dom.composerInput.value.trim());
+      });
+
+      this.dom.btnClearComposer.addEventListener('click', () => {
+        if (this.shellMode === 'txt') {
+          this.txtExtraArgs = [];
+          this._renderComposer();
+          this._renderTxtWorkspace();
+        } else {
+          this.rules = { includes: [], excludes: [], suites: [], tests: [], customArgs: [] };
+          this.refreshAll(true);
+        }
+      });
+
+      this.dom.liveHitPill.addEventListener('click', () => {
+        this.dom.workbench.classList.remove('right-collapsed');
+        this.dom.matchedFilterInput.focus();
+      });
+
+      // Selector Output Panel Events
+      this.dom.outputFmtSwitch.addEventListener('click', (e) => {
+        const b = e.target.closest('[data-fmt]');
+        if (!b) return;
+        this.outputFormat = b.dataset.fmt;
+        this.dom.outputFmtSwitch.querySelectorAll('.seg-btn').forEach(x => x.classList.toggle('active', x === b));
+        this._renderSelectorArtifact();
+      });
+
+      this.dom.btnCopyOutput.addEventListener('click', () => {
+        if (!this.dom.btnCopyOutput.disabled) {
+          this.copyTextWithFallback(this.dom.artifactCodeBox.textContent, '参数已复制到剪贴板');
+        }
+      });
+
+      this.dom.btnSaveOrUpdateCfg.addEventListener('click', () => {
+        const active = this._getActiveConfig();
+        const isMod = Boolean(active && rulesToArgs(active.rules).join('\n') !== rulesToArgs(this.rules).join('\n'));
+        if (isMod) this._openUpdateModal(active);
+        else this._openSaveNewModal();
+      });
+
+      this.dom.btnSendToTxt.addEventListener('click', () => {
+        this.setShellMode('txt', true);
+        this.toast('已带入 TXT 生成器');
+      });
+
+      this.dom.matchedFilterInput.addEventListener('input', () => {
+        this.matchedFilter = this.dom.matchedFilterInput.value;
+        this._renderMatchedInspector();
+      });
+
+      // Palette & Dialog Dismiss
+      this.dom.paletteInput.addEventListener('input', () => this._renderPaletteList());
+      this.dom.paletteInput.addEventListener('keydown', (e) => {
+        const n = this.paletteItems.length;
+        if (!n) return;
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          this.paletteIndex = (this.paletteIndex + 1) % n;
+          this._highlightPaletteRow();
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          this.paletteIndex = (this.paletteIndex - 1 + n) % n;
+          this._highlightPaletteRow();
+        } else if (e.key === 'Enter') {
+          e.preventDefault();
+          const item = this.paletteItems[this.paletteIndex];
+          if (item) this._applyPaletteTag(item.display, e.shiftKey ? 'exclude' : 'include');
+        } else if (e.altKey && (e.key === 'c' || e.key === 'C')) {
+          e.preventDefault();
+          const item = this.paletteItems[this.paletteIndex];
+          if (item) this._applyPaletteTag(`ci_nightAND${item.display}`, 'include');
+        } else if (e.altKey && (e.key === 'r' || e.key === 'R')) {
+          e.preventDefault();
+          const item = this.paletteItems[this.paletteIndex];
+          if (item) this._applyPaletteTag(`regressionAND${item.display}`, 'include');
+        }
+      });
+
+      this.dom.btnClosePalette.addEventListener('click', () => { this.dom.paletteBackdrop.hidden = true; });
+      this.dom.paletteBackdrop.addEventListener('click', (e) => {
+        if (e.target === this.dom.paletteBackdrop) this.dom.paletteBackdrop.hidden = true;
+      });
+      this.dom.btnCloseDialog.addEventListener('click', () => { this.dom.dialogBackdrop.hidden = true; });
+      this.dom.dialogBackdrop.addEventListener('click', (e) => {
+        if (e.target === this.dom.dialogBackdrop) this.dom.dialogBackdrop.hidden = true;
+      });
+
+      document.addEventListener('click', (e) => {
+        if (!this.dom.contextPopover.hidden && !this.dom.contextPopover.contains(e.target)) {
+          this.dom.contextPopover.hidden = true;
+        }
+        if (!this.dom.autocompleteMenu.hidden && !this.dom.composerBox.contains(e.target)) {
+          this.dom.autocompleteMenu.hidden = true;
+        }
+      });
+
+      document.addEventListener('keydown', (e) => {
+        if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K')) {
+          e.preventDefault();
+          this.openPalette();
+          return;
+        }
+        if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+          e.preventDefault();
+          if (this.shellMode === 'txt') {
+            if (!this.dom.btnCopyYaml.disabled) this.copyTextWithFallback(this.yamlContent, 'YAML 预览内容已复制');
+          } else if (!this.dom.btnCopyOutput.disabled) {
+            this.copyTextWithFallback(this.dom.artifactCodeBox.textContent, '参数已复制到剪贴板');
+          }
+          return;
+        }
+        if (e.key === 'Escape') {
+          this.dom.contextPopover.hidden = true;
+          this.dom.autocompleteMenu.hidden = true;
+          this.dom.paletteBackdrop.hidden = true;
+          this.dom.dialogBackdrop.hidden = true;
+          return;
+        }
+
+        const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
+        if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+
+        if (e.key === '/' && this.shellMode !== 'txt') {
+          e.preventDefault();
+          this.dom.treeSearchInput.focus();
+          this.dom.treeSearchInput.select();
+          return;
+        }
+
+        if (this.shellMode !== 'selector' && this.shellMode !== 'tree') return;
+        const visibleRows = Array.from(this.dom.suiteTreeScroll.querySelectorAll('.tree-row'));
+        if (!visibleRows.length) return;
+        const curIdx = visibleRows.findIndex(r => r.dataset.nodeId === this.focusedNodeId);
+
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          const next = visibleRows[Math.min(visibleRows.length - 1, curIdx + 1)];
+          if (next) this._focusTreeRowElement(next);
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          const prev = visibleRows[Math.max(0, curIdx <= 0 ? 0 : curIdx - 1)];
+          if (prev) this._focusTreeRowElement(prev);
+        } else if (e.key === 'ArrowRight' && curIdx >= 0) {
+          e.preventDefault();
+          const nid = visibleRows[curIdx].dataset.nodeId;
+          const node = this.model.nodesById.get(nid);
+          if (node && node.children && node.children.length && !this.expandedIds.has(nid)) {
+            this.expandedIds.add(nid);
+            this._renderTree();
+          }
+        } else if (e.key === 'ArrowLeft' && curIdx >= 0) {
+          e.preventDefault();
+          const nid = visibleRows[curIdx].dataset.nodeId;
+          const node = this.model.nodesById.get(nid);
+          if (this.expandedIds.has(nid)) {
+            this.expandedIds.delete(nid);
+            this._renderTree();
+          } else if (node && node.parentId) {
+            this.focusedNodeId = node.parentId;
+            this._renderTree();
+          }
+        } else if ((e.key === 'c' || e.key === 'C' || e.key === 'r' || e.key === 'R') && this.shellMode === 'selector') {
+          const targetRow = curIdx >= 0 ? visibleRows[curIdx] : document.querySelector('.tree-row:hover');
+          if (!targetRow) return;
+          e.preventDefault();
+          const nid = targetRow.dataset.nodeId;
+          const node = this.model.nodesById.get(nid);
+          if (!node || node.type === 'case') return;
+          const lvl = (e.key === 'c' || e.key === 'C') ? 'ci_night' : 'regression';
+          if ((lvl === 'ci_night' && node.ciCount === 0) || (lvl === 'regression' && node.regCount === 0)) return;
+          this._handleQuickLevel(nid, lvl, targetRow);
+        }
+      });
+    }
+
+    _focusTreeRowElement(rowEl) {
+      this.focusedNodeId = rowEl.dataset.nodeId;
+      this.dom.suiteTreeScroll.querySelectorAll('.tree-row.is-kb-focus').forEach(r => r.classList.remove('is-kb-focus'));
+      rowEl.classList.add('is-kb-focus');
+      rowEl.scrollIntoView({ block: 'nearest' });
+    }
+
+    _highlightAcRow() {
+      Array.from(this.dom.autocompleteMenu.children).forEach((elRow, i) => {
+        elRow.classList.toggle('active', i === this.acIndex);
+        if (i === this.acIndex) elRow.scrollIntoView({ block: 'nearest' });
+      });
+    }
+
+    _highlightPaletteRow() {
+      Array.from(this.dom.paletteList.children).forEach((elRow, i) => {
+        elRow.classList.toggle('active', i === this.paletteIndex);
+        if (i === this.paletteIndex) elRow.scrollIntoView({ block: 'nearest' });
+      });
+    }
+  }
+
+  window.addEventListener('DOMContentLoaded', () => {
+    window.__workbench = new ComposerWorkbench();
+  });
+})();
+</script>
+</body>
+</html>

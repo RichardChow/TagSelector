@@ -1,496 +1,243 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Automated Test Tag Selector</title>
-    <link rel="stylesheet" href="styles.css">
-    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Tag Selector</title>
+  <script>
+    try {
+      var t = localStorage.getItem('ts.theme');
+      if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+    } catch (e) {}
+  </script>
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-    <div class="container">
-        <header class="header">
-            <div class="header-content">
-                <div class="header-main">
-                    <h1><i class="fas fa-robot"></i> Automated Test Tag Selector</h1>
-                    <p class="subtitle">Select test tag combinations and generate RobotFramework commands</p>
-                </div>
-                <div class="header-actions">
-                    <a href="https://wiki.rbbn.com/spaces/NPT/pages/1025599886/Automation+Test+Suite+Description+and+Tag" 
-                       target="_blank" 
-                       rel="noopener noreferrer" 
-                       class="wiki-link-btn" 
-                       title="View data source documentation">
-                        <i class="fas fa-book"></i>
-                        <span class="wiki-link-text">Data Source Wiki</span>
-                        <i class="fas fa-external-link-alt wiki-external-icon"></i>
-                    </a>
-                    <a href="txt-generator.html" 
-                       class="config-generator-link" 
-                       title="Generate deployment configuration files">
-                        <i class="fas fa-file-code"></i>
-                        <span class="link-text">TXT Generator</span>
-                        <i class="fas fa-arrow-right link-arrow"></i>
-                    </a>
-                    <div class="settings-container">
-                        <button class="settings-toggle" id="settingsToggle">
-                            <i class="fas fa-cog"></i>
-                        </button>
-                        <!-- Settings Panel -->
-                        <div class="settings-panel" id="settingsPanel">
-                            <div class="settings-content">
-                                <div class="data-source-info">
-                                    <h4><i class="fas fa-database"></i> Data Source</h4>
-                                    <p class="data-source-description">
-                                        <i class="fas fa-info-circle"></i> 
-                                        This tool uses test suite data from the official wiki documentation. 
-                                        <a href="https://wiki.rbbn.com/spaces/NPT/pages/1025599886/Automation+Test+Suite+Description+and+Tag" 
-                                           target="_blank" 
-                                           rel="noopener noreferrer" 
-                                           class="inline-wiki-link">
-                                            View data source
-                                            <i class="fas fa-external-link-alt"></i>
-                                        </a>
-                                    </p>
-                                </div>
-                                
-                                <h4><i class="fas fa-file-excel"></i> Excel Data Parsing</h4>
-                                
-                                <div class="setting-item">
-                                    <label>
-                                        <i class="fas fa-upload"></i> Upload Excel File:
-                                        <input type="file" id="excelFile" accept=".xlsx,.xls" style="margin-top: 8px; width: 100%; padding: 8px; border: 1px solid #ddd; border-radius: 4px;">
-                                    </label>
-                                    <small style="color: #666; display: block; margin-top: 5px;">
-                                        Supports .xlsx and .xls format Excel files<br>
-                                        <strong>Data Format Requirements:</strong> Feature Group | Feature Tag | Sub Feature Tag | Test Description | Suite Directory | Owner | test_Qty | test_time | confidence | remark
-                                    </small>
-                                </div>
-                                
-                                <div class="setting-item">
-                                    <label>
-                                        <i class="fas fa-table"></i> Worksheet Name:
-                                        <input type="text" id="sheetName" placeholder="Sheet1" value="Sheet1" style="margin-top: 8px; width: 100%; padding: 8px; border: 1px solid #ddd; border-radius: 4px;">
-                                    </label>
-                                    <small style="color: #666; display: block; margin-top: 5px;">
-                                        Specify the worksheet name to parse, default is Sheet1
-                                    </small>
-                                </div>
-                                
-                                <button id="parseExcel" class="btn btn-small" style="background: var(--success-color); margin-right: 10px;">
-                                    <i class="fas fa-file-import"></i> Parse Excel File
-                                </button>
-                                
-                                <button id="showCurrentData" class="btn btn-small" style="background: #17a2b8; margin-right: 10px;">
-                                    <i class="fas fa-eye"></i> View Current Data
-                                </button>
-                                
-                                <div class="setting-divider" style="margin: 15px 0;">
-                                    <hr style="border: 1px solid #eee;">
-                                    <h6 style="margin: 10px 0; color: var(--secondary-color);">
-                                        <i class="fas fa-database"></i> Data Management
-                                    </h6>
-                                </div>
-                                
-                                <div style="margin-bottom: 15px;">
-                                    <button id="clearCurrentData" class="btn btn-small" style="background: #dc3545; margin-right: 10px; width: 48%;">
-                                        <i class="fas fa-trash"></i> Clear Saved Data
-                                    </button>
-                                    <button id="resetToDefault" class="btn btn-small" style="background: #6c757d; width: 48%;">
-                                        <i class="fas fa-undo"></i> Reset to Default
-                                    </button>
-                                    <div style="font-size: 0.8rem; color: #666; margin-top: 5px;">
-                                        <strong>Clear Saved Data</strong>: Delete parsed data from localStorage<br>
-                                        <strong>Reset to Default</strong>: Clear all data and restore to initial state
-                                    </div>
-                                </div>
-                                
-                                <div id="excelPreview" class="excel-preview" style="display: none;">
-                                    <h6 style="margin: 10px 0 5px 0; color: var(--secondary-color);">Parse Preview:</h6>
-                                    <div id="excelPreviewContent" style="max-height: 150px; overflow-y: auto; background: #f8f9fa; padding: 10px; border-radius: 4px; font-size: 0.85rem; border: 1px solid #e9ecef;">
-                                        Parsing...
-                                    </div>
-                                </div>
-                                
-                                <div class="setting-divider" style="margin: 20px 0;">
-                                    <hr style="border: 1px solid #eee;">
-                                    <h5 style="margin: 15px 0; color: var(--secondary-color);">
-                                        <i class="fas fa-flask"></i> Testing and Debugging
-                                    </h5>
-                                </div>
-                                
-                                <div style="margin-bottom: 15px;">
-                                    <button id="testRealData" class="btn btn-small" style="margin-right: 10px; background: #27ae60; width: 48%;">
-                                        <i class="fas fa-table"></i> Load Test Data
-                                    </button>
-                                    <button id="testRender" class="btn btn-small" style="background: #9b59b6; width: 48%;">
-                                        <i class="fas fa-bug"></i> Test Render
-                                    </button>
-                                    <button id="testExcelParsing" class="btn btn-small" style="margin-top: 10px; background: #f39c12; width: 48%; margin-right: 4%;">
-                                        <i class="fas fa-cog"></i> Test Excel Parse
-                                    </button>
-                                    <button id="testDebugBtn" class="btn btn-small" style="margin-top: 10px; background: #e74c3c; width: 48%;">
-                                        <i class="fas fa-tools"></i> Test Debug
-                                    </button>
-                                    <button id="testMultiLevel" class="btn btn-small" style="margin-top: 10px; background: #17a2b8; width: 48%; margin-right: 4%;">
-                                        <i class="fas fa-layer-group"></i> Test Multi-level
-                                    </button>
-                                    <button id="testSubFeatures" class="btn btn-small" style="margin-top: 10px; background: #6f42c1; width: 48%;">
-                                        <i class="fas fa-sitemap"></i> Test Sub Features
-                                    </button>
-                                    <div style="font-size: 0.8rem; color: #666; margin-top: 5px;">
-                                        Green: Load simulated test data<br>
-                                        Purple: Test interface rendering<br>
-                                        Orange: Test Excel parsing logic<br>
-                                        Red: Test buttons and notifications<br>
-                                        Blue: Test multi-level collapse functionality<br>
-                                        Purple: Test Sub Feature Tag functionality<br>
-                                        <strong>View Current Data</strong>: Display loaded feature groups and feature tags details
-                                    </div>
-                                </div>
-                                
-                                <div style="margin-bottom: 15px;">
-                                    <small style="color: #666;">
-                                        <i class="fas fa-info-circle"></i> Excel File Format Guidelines:<br>
-                                        • First row should be headers<br>
-                                        • Sub Feature Tag column can be empty<br>
-                                        • If Sub Feature Tag has value, will create second-level collapsible structure<br>
-                                        • Time format supports numbers (minutes) or "Xh Ym" format
-                                    </small>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            </div>
-        </header>
+  <div id="app" class="shell">
+    <!-- ==================== 1. 左栏：配置历史与页面切换 ==================== -->
+    <aside id="leftRail" class="left-rail" aria-label="配置历史与页面切换">
+      <div class="rail-header">
+        <span class="brand-title rail-hide-when-collapsed">Tag Selector</span>
+        <button id="btnToggleLeft" class="btn-icon" type="button" title="折叠/展开左侧栏">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+            <rect x="2" y="2.5" width="12" height="11" rx="2"/>
+            <path d="M6 2.5v11"/>
+          </svg>
+        </button>
+      </div>
 
-        <div class="main-content">
-            <div class="left-panel">
-                <div class="panel-header">
-                    <h2><i class="fas fa-list-ul"></i> Feature Tag Selector</h2>
-                    <button id="expandAll" class="btn btn-secondary">
-                        <i class="fas fa-expand-alt"></i> Expand All
-                    </button>
-                </div>
+      <div class="rail-collapsed-icons">
+        <a class="btn-icon" data-page="tag-selector.html" href="tag-selector.html" title="选择器" aria-current="page">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2.5 4.5h11M2.5 8h7M2.5 11.5h9"/></svg>
+        </a>
+        <a class="btn-icon" data-page="txt-generator.html" href="txt-generator.html" title="txt 生成">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M4 2.5h5.5L12.5 5.5v8H4z"/><path d="M9 2.5v3.5h3.5"/></svg>
+        </a>
+        <a class="btn-icon" data-page="suite-tag-tree.html" href="suite-tag-tree.html" title="只读树">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 3.5h4v3H3zM9 6.5h4v3H9zM9 11h4v2.5H9zM5 6.5v5.75h4M5 8h4"/></svg>
+        </a>
+      </div>
 
-                <div class="search-section">
-                    <div class="search-box-container">
-                        <i class="fas fa-search search-icon"></i>
-                        <input type="text" id="featureSearch" class="search-input" placeholder="Search feature groups or tags...">
-                        <button id="clearSearch" class="clear-search-btn" style="display: none;">
-                            <i class="fas fa-times"></i>
-                        </button>
-                    </div>
-                    <div class="search-info" id="searchInfo" style="display: none;">
-                        <small id="searchResults"></small>
-                    </div>
-                </div>
+      <nav class="shell-switcher rail-hide-when-collapsed" aria-label="页面切换">
+        <a class="shell-tab active" data-page="tag-selector.html" href="tag-selector.html" aria-current="page">选择器</a>
+        <a class="shell-tab" data-page="txt-generator.html" href="txt-generator.html">txt 生成</a>
+        <a class="shell-tab" data-page="suite-tag-tree.html" href="suite-tag-tree.html">只读树</a>
+      </nav>
 
-                <div class="feature-groups" id="featureGroups">
-                    <!-- feature groups will be dynamically generated by JavaScript -->
-                </div>
-            </div>
+      <div class="rail-actions rail-hide-when-collapsed">
+        <div class="rail-btn-row">
+          <button id="btnNewBlank" class="btn-new-blank" type="button">＋ 新建空白</button>
+          <button id="btnOpenManage" class="btn-ghost" type="button" title="导入 / 导出 / 批量管理配置">管理</button>
+        </div>
+        <div class="rail-search-wrap">
+          <input id="cfgSearch" class="rail-search" type="text" placeholder="搜索配置名、描述或参数…" autocomplete="off">
+          <button id="btnClearCfgSearch" class="clear-search-btn" type="button" hidden title="清空搜索">×</button>
+        </div>
+      </div>
 
-            <div class="middle-panel">
-                <div class="panel-header">
-                    <h2><i class="fas fa-check-circle"></i> Selected Tags</h2>
-                    <div class="selected-stats" id="selectedStats">
-                        <span class="stats-item">
-                            <i class="fas fa-tag"></i> 0 selected
-                        </span>
-                    </div>
-                </div>
-                
-                <div class="selected-items-enhanced">
-                    <div id="selectedList" class="selected-list-enhanced">
-                        <p class="placeholder">No selection</p>
-                    </div>
-                </div>
-                
-                <div class="selected-actions">
-                    <button id="clearAllBtn" class="btn btn-danger btn-full">
-                        <i class="fas fa-trash-alt"></i> Clear All Selections
-                    </button>
-                </div>
-            </div>
+      <div id="cfgList" class="rail-list-scroll rail-hide-when-collapsed"></div>
 
-            <div class="right-panel">
-                <div class="summary-section">
-                    <h3><i class="fas fa-clock"></i> Total Time</h3>
-                    <div class="time-display" id="totalTime">0 minutes</div>
-                </div>
+      <div class="rail-footer rail-hide-when-collapsed">
+        <span id="snapshotStamp" class="tabular">正在加载快照…</span>
+        <span id="apiStatus" class="api-status">
+          <span class="status-dot"></span>
+          <span>连接中…</span>
+        </span>
+      </div>
+    </aside>
 
-                <div class="generate-section">
-                    <div class="generate-buttons">
-                        <button id="generateBtn" class="btn btn-primary">
-                            <i class="fas fa-terminal"></i> Generate Command
-                        </button>
-                    </div>
-                </div>
+    <!-- ==================== 2. 中栏：顶栏筛选 + Suite 树 + 底部规则编辑框 ==================== -->
+    <main class="center-stage">
+      <header class="stage-topbar">
+        <div class="topbar-left">
+          <div id="teamTabs" class="team-filter" role="tablist" aria-label="团队筛选">
+            <button class="team-btn active" type="button" data-team="all">All</button>
+            <button class="team-btn" type="button" data-team="data1">data1</button>
+            <button class="team-btn" type="button" data-team="data2">data2</button>
+            <button class="team-btn" type="button" data-team="unassigned">Other</button>
+          </div>
 
-                <div class="result-section">
-                    <h3><i class="fas fa-code"></i> Generated Command</h3>
-                    <div class="command-output" id="commandOutput">
-                        <p class="placeholder">Please select feature tags and </p>
-                        <p class="placeholder">click Generate Command</p>
-                    </div>
-                    <button id="copyBtn" class="btn btn-copy" style="display: none;">
-                        <i class="fas fa-copy"></i> Copy Command
-                    </button>
-                </div>
+          <span class="v-sep"></span>
 
-                <!-- 活跃配置指示器 -->
-                <div id="activeConfigIndicator" class="active-config-indicator" style="display: none;">
-                    <!-- 动态内容由JavaScript生成 -->
-                </div>
+          <select id="ownerSelect" class="quiet-select" aria-label="按负责人筛选">
+            <option value="">全部负责人</option>
+          </select>
 
-                <div class="config-history">
-                    <h3><i class="fas fa-history"></i> Configuration History</h3>
-                    <div class="config-history-actions">
-                        <button id="saveConfigBtn" class="btn btn-small btn-secondary" disabled>
-                            <i class="fas fa-save"></i> Save Current Config
-                        </button>
-                        <button id="manageConfigBtn" class="btn btn-small btn-info">
-                            <i class="fas fa-cog"></i> Manage Configs
-                        </button>
-                    </div>
-                    <div class="config-search-section">
-                        <div class="config-search-box">
-                            <i class="fas fa-search config-search-icon"></i>
-                            <input type="text" id="configSearch" class="config-search-input" placeholder="Search config name or description...">
-                            <button id="clearConfigSearch" class="clear-config-search-btn" style="display: none;">
-                                <i class="fas fa-times"></i>
-                            </button>
-                        </div>
-                        <div class="config-search-info" id="configSearchInfo" style="display: none;">
-                            <small id="configSearchResults"></small>
-                        </div>
-                    </div>
-                    <div id="configHistoryList" class="config-history-list">
-                        <p class="placeholder">No saved configurations</p>
-                    </div>
-                </div>
-            </div>
+          <div class="search-box">
+            <input id="treeSearch" class="tree-search-input" type="text" placeholder="搜索 Suite / 文件 / Tag…" autocomplete="off">
+            <span class="kbd-hint">/</span>
+            <button id="btnClearTreeSearch" class="clear-search-btn" type="button" hidden title="清空搜索">×</button>
+          </div>
         </div>
 
-        <!-- 工具提示 -->
-        <div id="tooltip" class="tooltip"></div>
+        <div class="topbar-right">
+          <button id="btnOpenPalette" class="btn-ghost" type="button" title="模糊检索全部 Tag (Ctrl+K)">
+            <span>标签面板</span>
+            <span class="mono" style="color:var(--ink-4)">Ctrl+K</span>
+          </button>
 
-        <!-- Configuration Save Modal -->
-        <div id="saveConfigModal" class="modal" style="display: none;">
-            <div class="modal-content">
-                <div class="modal-header">
-                    <h4><i class="fas fa-save"></i> Save Test Configuration</h4>
-                    <button class="close-modal" id="closeSaveModal">&times;</button>
-                </div>
-                <div class="modal-body">
-                    <div class="form-group">
-                        <label for="configName">Configuration Name</label>
-                        <div class="config-name-input-group">
-                            <input type="text" id="configName" placeholder="e.g.: feature-branch-v1.2" class="form-input">
-                            <button type="button" id="regenerateConfigName" class="btn btn-small btn-secondary" title="Regenerate smart name">
-                                <i class="fas fa-sync-alt"></i>
-                            </button>
-                        </div>
-                        <small class="form-hint">Suggest using branch name or test scenario name, click refresh button to regenerate smart name</small>
-                    </div>
-                    <div class="form-group">
-                        <label for="configDescription">Configuration Description (Optional)</label>
-                        <textarea id="configDescription" placeholder="Brief description of this configuration's purpose..." class="form-textarea"></textarea>
-                    </div>
-                    <div class="config-preview">
-                        <h5>Configuration to be saved:</h5>
-                        <div id="configPreview" class="preview-content"></div>
-                    </div>
-                </div>
-                <div class="modal-footer">
-                    <button id="confirmSaveConfig" class="btn btn-primary">
-                        <i class="fas fa-save"></i> Save Configuration
-                    </button>
-                    <button id="cancelSaveConfig" class="btn btn-secondary">
-                        <i class="fas fa-times"></i> Cancel
-                    </button>
-                </div>
-            </div>
-        </div>
+          <button id="btnToggleMuted" class="btn-ghost" type="button" title="显示或隐藏 sanity / my_test / fufu 等临时弱化标签">
+            显示临时/弱化标签
+          </button>
 
-        <!-- Configuration Management Modal -->
-        <div id="manageConfigModal" class="modal" style="display: none;">
-            <div class="modal-content modal-large">
-                <div class="modal-header">
-                    <h4><i class="fas fa-cog"></i> Manage Test Configurations</h4>
-                    <button class="close-modal" id="closeManageModal">&times;</button>
-                </div>
-                <div class="modal-body">
-                    <div class="config-management">
-                        <div class="config-actions">
-                            <button id="exportConfigs" class="btn btn-small btn-info">
-                                <i class="fas fa-download"></i> Export All
-                            </button>
-                            <button id="importConfigs" class="btn btn-small btn-success">
-                                <i class="fas fa-upload"></i> Import All
-                            </button>
-                            <button id="importNewConfig" class="btn btn-small btn-primary">
-                                <i class="fas fa-file-plus"></i> Import New
-                            </button>
-                            <input type="file" id="importFile" accept=".json" style="display: none;">
-                            <input type="file" id="importSingleFile" accept=".json" style="display: none;">
-                            <input type="file" id="importNewFile" accept=".json" style="display: none;">
-                        </div>
-                        <div class="config-modal-search-section">
-                            <div class="config-search-box">
-                                <i class="fas fa-search config-search-icon"></i>
-                                <input type="text" id="configModalSearch" class="config-search-input" placeholder="Search config name, description or tags...">
-                                <button id="clearConfigModalSearch" class="clear-config-search-btn" style="display: none;">
-                                    <i class="fas fa-times"></i>
-                                </button>
-                            </div>
-                            <div class="config-search-info" id="configModalSearchInfo" style="display: none;">
-                                <small id="configModalSearchResults"></small>
-                            </div>
-                        </div>
-                        <div id="configManagementList" class="config-management-list">
-                            <p class="placeholder">No saved configurations</p>
-                        </div>
-                    </div>
-                </div>
-                <div class="modal-footer">
-                    <button id="closeManageConfig" class="btn btn-secondary">
-                        <i class="fas fa-times"></i> Close
-                    </button>
-                </div>
-            </div>
-        </div>
+          <button id="btnExpandTop" class="btn-ghost" type="button">展开一级</button>
 
-        <!-- Settings Panel -->
-        <div class="settings-panel" id="settingsPanel">
-            <div class="settings-content">
-                <div class="data-source-info">
-                    <h4><i class="fas fa-database"></i> Data Source</h4>
-                    <p class="data-source-description">
-                        <i class="fas fa-info-circle"></i> 
-                        This tool uses test suite data from the official wiki documentation. 
-                        <a href="https://wiki.rbbn.com/spaces/NPT/pages/1025599886/Automation+Test+Suite+Description+and+Tag" 
-                           target="_blank" 
-                           rel="noopener noreferrer" 
-                           class="inline-wiki-link">
-                            View data source
-                            <i class="fas fa-external-link-alt"></i>
-                        </a>
-                    </p>
-                </div>
-                
-                <h4><i class="fas fa-file-excel"></i> Excel Data Parsing</h4>
-                
-                <div class="setting-item">
-                    <label>
-                        <i class="fas fa-upload"></i> Upload Excel File:
-                        <input type="file" id="excelFile" accept=".xlsx,.xls" style="margin-top: 8px; width: 100%; padding: 8px; border: 1px solid #ddd; border-radius: 4px;">
-                    </label>
-                    <small style="color: #666; display: block; margin-top: 5px;">
-                        Supports .xlsx and .xls format Excel files<br>
-                        <strong>Data Format Requirements:</strong> Feature Group | Feature Tag | Sub Feature Tag | Test Description | Suite Directory | Owner | test_Qty | test_time | confidence | remark
-                    </small>
-                </div>
-                
-                <div class="setting-item">
-                    <label>
-                        <i class="fas fa-table"></i> Worksheet Name:
-                        <input type="text" id="sheetName" placeholder="Sheet1" value="Sheet1" style="margin-top: 8px; width: 100%; padding: 8px; border: 1px solid #ddd; border-radius: 4px;">
-                    </label>
-                    <small style="color: #666; display: block; margin-top: 5px;">
-                        Specify the worksheet name to parse, default is Sheet1
-                    </small>
-                </div>
-                
-                <button id="parseExcel" class="btn btn-small" style="background: var(--success-color); margin-right: 10px;">
-                    <i class="fas fa-file-import"></i> Parse Excel File
-                </button>
-                
-                <button id="showCurrentData" class="btn btn-small" style="background: #17a2b8; margin-right: 10px;">
-                    <i class="fas fa-eye"></i> View Current Data
-                </button>
-                
-                <div class="setting-divider" style="margin: 15px 0;">
-                    <hr style="border: 1px solid #eee;">
-                    <h6 style="margin: 10px 0; color: var(--secondary-color);">
-                        <i class="fas fa-database"></i> Data Management
-                    </h6>
-                </div>
-                
-                <div style="margin-bottom: 15px;">
-                    <button id="clearCurrentData" class="btn btn-small" style="background: #dc3545; margin-right: 10px; width: 48%;">
-                        <i class="fas fa-trash"></i> Clear Saved Data
-                    </button>
-                    <button id="resetToDefault" class="btn btn-small" style="background: #6c757d; width: 48%;">
-                        <i class="fas fa-undo"></i> Reset to Default
-                    </button>
-                    <div style="font-size: 0.8rem; color: #666; margin-top: 5px;">
-                        <strong>Clear Saved Data</strong>: Delete parsed data from localStorage<br>
-                        <strong>Reset to Default</strong>: Clear all data and restore to initial state
-                    </div>
-                </div>
-                
-                <div id="excelPreview" class="excel-preview" style="display: none;">
-                    <h6 style="margin: 10px 0 5px 0; color: var(--secondary-color);">Parse Preview:</h6>
-                    <div id="excelPreviewContent" style="max-height: 150px; overflow-y: auto; background: #f8f9fa; padding: 10px; border-radius: 4px; font-size: 0.85rem; border: 1px solid #e9ecef;">
-                        Parsing...
-                    </div>
-                </div>
-                
-                <div class="setting-divider" style="margin: 20px 0;">
-                    <hr style="border: 1px solid #eee;">
-                    <h5 style="margin: 15px 0; color: var(--secondary-color);">
-                        <i class="fas fa-flask"></i> Testing and Debugging
-                    </h5>
-                </div>
-                
-                <div style="margin-bottom: 15px;">
-                    <button id="testRealData" class="btn btn-small" style="margin-right: 10px; background: #27ae60; width: 48%;">
-                        <i class="fas fa-table"></i> Load Test Data
-                    </button>
-                    <button id="testRender" class="btn btn-small" style="background: #9b59b6; width: 48%;">
-                        <i class="fas fa-bug"></i> Test Render
-                    </button>
-                    <button id="testExcelParsing" class="btn btn-small" style="margin-top: 10px; background: #f39c12; width: 48%; margin-right: 4%;">
-                        <i class="fas fa-cog"></i> Test Excel Parse
-                    </button>
-                    <button id="testDebugBtn" class="btn btn-small" style="margin-top: 10px; background: #e74c3c; width: 48%;">
-                        <i class="fas fa-tools"></i> Test Debug
-                    </button>
-                    <button id="testMultiLevel" class="btn btn-small" style="margin-top: 10px; background: #17a2b8; width: 48%; margin-right: 4%;">
-                        <i class="fas fa-layer-group"></i> Test Multi-level
-                    </button>
-                    <button id="testSubFeatures" class="btn btn-small" style="margin-top: 10px; background: #6f42c1; width: 48%;">
-                        <i class="fas fa-sitemap"></i> Test Sub Features
-                    </button>
-                    <div style="font-size: 0.8rem; color: #666; margin-top: 5px;">
-                        Green: Load simulated test data<br>
-                        Purple: Test interface rendering<br>
-                        Orange: Test Excel parsing logic<br>
-                        Red: Test buttons and notifications<br>
-                        Blue: Test multi-level collapse functionality<br>
-                        Purple: Test Sub Feature Tag functionality<br>
-                        <strong>View Current Data</strong>: Display loaded feature groups and feature tags details
-                    </div>
-                </div>
-                
-                <div style="margin-bottom: 15px;">
-                    <small style="color: #666;">
-                        <i class="fas fa-info-circle"></i> Excel File Format Guidelines:<br>
-                        • First row should be headers<br>
-                        • Sub Feature Tag column can be empty<br>
-                        • If Sub Feature Tag has value, will create second-level collapsible structure<br>
-                        • Time format supports numbers (minutes) or "Xh Ym" format
-                    </small>
-                </div>
-            </div>
+          <button id="btnTheme" class="btn-icon" type="button" title="切换亮色 / 暗色主题">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <circle cx="8" cy="8" r="3.2"/>
+              <path d="M8 1.5v1.8M8 12.7v1.8M1.5 8h1.8M12.7 8h1.8M3.4 3.4l1.3 1.3M11.3 11.3l1.3 1.3M12.6 3.4l-1.3 1.3M4.7 11.3l-1.3 1.3"/>
+            </svg>
+          </button>
+
+          <button id="btnToggleRight" class="btn-ghost" type="button" title="显示/收起右侧产出面板">
+            <span>产出</span>
+            <span id="rightBadge" class="right-badge-num">0</span>
+          </button>
         </div>
+      </header>
+
+      <div id="shortcutStrip" class="shortcut-strip">
+        <span>
+          悬停或用 <kbd>↑</kbd> <kbd>↓</kbd> 选中树行后出现 <strong>[CI] [Reg]</strong> · <kbd>/</kbd> 搜索 · <kbd>Ctrl+K</kbd> 检索全部 Tag · <kbd>C</kbd> / <kbd>R</kbd> 快速添加 · <kbd>Alt+X</kbd> 切换包含 / 排除 · <kbd>Shift</kbd>+点击 Tag 反向 · <kbd>Ctrl+Enter</kbd> 复制产出
+        </span>
+        <button id="btnDismissStrip" class="btn-icon" style="width:20px;height:20px" type="button" title="关闭提示">×</button>
+      </div>
+
+      <div id="treeScroll" class="tree-scroll" tabindex="0" aria-label="测试套件树">
+        <div class="empty-state">正在加载测试套件快照…</div>
+      </div>
+
+      <!-- 底部悬浮规则编辑框 (Composer) -->
+      <section id="composerDock" class="composer-dock" aria-label="RF 规则编辑框">
+        <div id="composerHint" class="composer-hint" hidden></div>
+        <div id="composerBox" class="composer-box">
+          <div id="autocompleteMenu" class="autocomplete-menu" hidden role="listbox"></div>
+          <div id="composerTokens" class="composer-tokens">
+            <span id="composerModePrefix" class="composer-mode-prefix" hidden>--exclude</span>
+            <input id="composerInput" class="composer-input" type="text"
+                   placeholder="输入 Tag、RF 表达式（如 ci_nightANDBGP）或 --exclude / --suite 参数，回车添加；可多行粘贴…"
+                   autocomplete="off" spellcheck="false">
+          </div>
+          <div class="composer-footer">
+            <div id="composerModeSwitch" class="seg-switch composer-mode mono" role="radiogroup" aria-label="规则模式">
+              <button type="button" class="seg-btn active" role="radio" aria-checked="true" data-rule-mode="include"
+                      title="包含模式：回车、点击 Tag 加入 --include（Alt+X 切换）">include</button>
+              <button type="button" class="seg-btn" role="radio" aria-checked="false" data-rule-mode="exclude"
+                      title="排除模式：回车、点击 Tag 加入 --exclude（Alt+X 切换）">exclude</button>
+            </div>
+            <span class="composer-sep" aria-hidden="true"></span>
+            <div id="composerPresets" class="composer-presets">
+              <button id="btnEditPresets" class="preset-pill preset-edit" type="button" aria-label="编辑快捷预设">✎ 编辑</button>
+              <span id="snippetBar" class="snippet-bar" hidden>
+                <button id="btnSnippetMore" class="preset-pill" type="button" hidden>更多 ▾</button>
+              </span>
+            </div>
+            <div class="composer-status">
+              <button id="btnClearComposer" class="preset-pill" type="button" hidden>清空</button>
+              <button id="liveHitPill" class="live-hit-pill" type="button"
+                      title="点击查看右侧命中明细（已扣除流水线默认跳过的 debug 用例）">
+                <span class="hit-dot"></span>
+                <span><span id="liveHitNumber" class="mono tabular">0</span> 用例</span>
+              </button>
+              <button id="btnComposerSubmit" class="composer-submit" type="button" disabled title="添加当前输入规则 (Enter)">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                  <path d="M12.5 4v5.5H4M6.5 7L3.5 9.5 6.5 12"/>
+                </svg>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- ==================== 3. 右栏：命令产出与命中明细 ==================== -->
+    <aside id="rightPanel" class="right-panel" aria-label="命令产出与命中明细">
+      <div class="panel-header">
+        <span class="panel-title">产出</span>
+        <div class="panel-header-right">
+          <div id="fmtSwitch" class="seg-switch" role="tablist" aria-label="输出格式">
+            <button class="seg-btn active" type="button" data-fmt="txt">TXT args</button>
+            <button class="seg-btn" type="button" data-fmt="cli">RF CLI</button>
+          </div>
+          <button id="btnCloseRight" class="btn-icon" type="button" title="收起产出面板">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="output-section">
+        <pre id="outputCode" class="code-block"></pre>
+        <div id="outputStats" class="output-stats"></div>
+        <div class="output-cta-row">
+          <button id="btnCopyOutput" class="btn-primary" type="button" style="flex:1" disabled>复制参数</button>
+          <button id="btnSaveConfig" class="btn-secondary" type="button" disabled>保存配置</button>
+          <button id="btnSendToTxt" class="btn-secondary" type="button" title="带入 TXT 生成器">→ TXT</button>
+        </div>
+      </div>
+
+      <div class="matched-inspector">
+        <div class="inspector-head">
+          <span class="inspector-head-title">命中明细</span>
+          <span id="matchedCount" class="mono tabular" style="color:var(--ink-3)">0 条</span>
+        </div>
+        <input id="matchedFilter" class="inspector-filter" type="text" placeholder="筛选命中的 Suite / 文件 / 用例…" autocomplete="off">
+        <div id="matchedList" class="matched-list"></div>
+      </div>
+    </aside>
+
+    <!-- 浮层与对话框容器 -->
+    <div id="popover" class="context-popover" hidden></div>
+
+    <div id="paletteBackdrop" class="modal-backdrop" hidden>
+      <div class="modal-card" role="dialog" aria-modal="true" aria-label="Tag 命令面板">
+        <div class="palette-input-row">
+          <span class="mono" style="color:var(--ink-3)">#</span>
+          <input id="paletteInput" class="palette-input" type="text" placeholder="搜索全部 456 个 Tag（同名优先，如 EVPN、BGP、lsp11…）" autocomplete="off">
+          <button class="btn-icon" type="button" data-close-palette aria-label="关闭">×</button>
+        </div>
+        <div id="paletteList" class="palette-list"></div>
+        <div class="palette-foot">
+          <span><kbd class="mono">Enter</kbd> 加入 --include · <kbd class="mono">Shift+Enter</kbd> 加入 --exclude</span>
+          <span><kbd class="mono">Alt+C</kbd> 组合 ci_nightAND · <kbd class="mono">Alt+R</kbd> 组合 regressionAND</span>
+        </div>
+      </div>
     </div>
 
-    <script src="data.js"></script>
-    <script src="script.js"></script>
+    <div id="dialogBackdrop" class="modal-backdrop" hidden></div>
+    <div id="toastWrap" class="toast-wrap"></div>
+
+    <!-- 导入配置专用文件选择器 -->
+    <input id="importAllInput" type="file" accept=".json" hidden>
+    <input id="importSingleInput" type="file" accept=".json" hidden>
+    <input id="importReplaceInput" type="file" accept=".json" hidden>
+  </div>
+
+  <script src="config.js"></script>
+  <script src="data/suite-tags.js"></script>
+  <script src="rf-engine.js"></script>
+  <script src="api-client.js"></script>
+  <script src="ui-common.js"></script>
+  <script src="script.js"></script>
 </body>
-</html> 
+</html>

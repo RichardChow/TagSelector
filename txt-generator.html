@@ -1,454 +1,318 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Txt file generator</title>
-    <link rel="stylesheet" href="styles.css">
-    <link rel="stylesheet" href="config-generator.css">
-    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TXT Generator</title>
+  <script>
+    try {
+      var t = localStorage.getItem('ts.theme');
+      if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+    } catch (e) {}
+  </script>
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="config-generator.css">
 </head>
 <body>
-    <div class="container config-generator-container">
-        <!-- 顶部导航栏 -->
-        <header class="config-generator-header">
-            <div class="header-content">
-                <div class="header-left">
-                    <a href="tag-selector.html" class="back-link">
-                        <i class="fas fa-arrow-left"></i> Back to Tag Selector
-                    </a>
-                </div>
-                <div class="header-center">
-                    <h1><i class="fas fa-file-code"></i> TXT Generator</h1>
-                    <p class="subtitle">Generate deployment txt files from saved test configurations</p>
-                </div>
-                <div class="header-right">
-                    <div class="generator-stats" id="generatorStats">
-                        <span class="stat-item">
-                            <i class="fas fa-layer-group"></i> 
-                            <span id="totalConfigs">0</span> configs
-                        </span>
-                    </div>
-                </div>
-            </div>
-        </header>
+  <div id="app" class="shell">
+    <!-- ==================== 1. 左栏：配置多选 ==================== -->
+    <aside id="leftRail" class="left-rail" aria-label="配置多选与页面切换">
+      <div class="rail-header">
+        <span class="brand-title rail-hide-when-collapsed">Tag Selector</span>
+        <button id="btnToggleLeft" class="btn-icon" type="button" title="折叠/展开左侧栏">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+            <rect x="2" y="2.5" width="12" height="11" rx="2"/>
+            <path d="M6 2.5v11"/>
+          </svg>
+        </button>
+      </div>
 
-        <!-- 主内容区域 -->
-        <div class="generator-main">
-            <!-- 左栏：配置文件选择 -->
-            <div class="generator-left-panel">
-                <div class="panel-header">
-                    <h2><i class="fas fa-list-check"></i> Select </h2>
-                    <button id="refreshConfigs" class="btn btn-small btn-secondary">
-                        <i class="fas fa-sync-alt"></i> Refresh
-                    </button>
-                </div>
-                
-                <div class="config-search-section">
-                    <div class="search-box-container">
-                        <i class="fas fa-search search-icon"></i>
-                        <input type="text" id="configSearch" class="search-input" placeholder="Search configurations...">
-                        <button id="clearConfigSearch" class="clear-search-btn" style="display: none;">
-                            <i class="fas fa-times"></i>
-                        </button>
-                    </div>
-                </div>
+      <div class="rail-collapsed-icons">
+        <a class="btn-icon" data-page="tag-selector.html" href="tag-selector.html" title="选择器">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2.5 4.5h11M2.5 8h7M2.5 11.5h9"/></svg>
+        </a>
+        <a class="btn-icon" data-page="txt-generator.html" href="txt-generator.html" title="txt 生成" aria-current="page">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M4 2.5h5.5L12.5 5.5v8H4z"/><path d="M9 2.5v3.5h3.5"/></svg>
+        </a>
+        <a class="btn-icon" data-page="suite-tag-tree.html" href="suite-tag-tree.html" title="只读树">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 3.5h4v3H3zM9 6.5h4v3H9zM9 11h4v2.5H9zM5 6.5v5.75h4M5 8h4"/></svg>
+        </a>
+      </div>
 
-                <div class="config-selection-list" id="configSelectionList">
-                    <div class="config-placeholder">
-                        <i class="fas fa-folder-open"></i>
-                        <p>No saved configurations found</p>
-                        <small>Go back to the main page to create some test configurations first</small>
-                    </div>
-                </div>
-            </div>
+      <nav class="shell-switcher rail-hide-when-collapsed" aria-label="页面切换">
+        <a class="shell-tab" data-page="tag-selector.html" href="tag-selector.html">选择器</a>
+        <a class="shell-tab active" data-page="txt-generator.html" href="txt-generator.html" aria-current="page">txt 生成</a>
+        <a class="shell-tab" data-page="suite-tag-tree.html" href="suite-tag-tree.html">只读树</a>
+      </nav>
 
-            <!-- 中栏：参数配置 -->
-            <div class="generator-middle-panel">
-                <div class="panel-header">
-                    <h2><i class="fas fa-cog"></i> Parameters</h2>
-                    <div class="config-status" id="configStatus">
-                        <span class="status-indicator">Ready to configure</span>
-                    </div>
-                </div>
-
-                <div class="parameter-form" id="parameterForm">
-                    <!-- FTP Path - 必填 -->
-                    <div class="form-group required">
-                        <label for="ftpPath">
-                            <i class="fas fa-server"></i> ftp path
-                            <span class="required-mark">*</span>
-                        </label>
-                        <input 
-                            type="text" 
-                            id="ftpPath" 
-                            class="form-input" 
-                            placeholder="\\netstore-ch\..."
-                            required
-                        >
-
-                    </div>
-
-                    <!-- Patch Path - 可选 -->
-                    <div class="form-group optional">
-                        <label for="patchPath">
-                            <i class="fas fa-folder"></i> patch path
-                        </label>
-                        <input 
-                            type="text" 
-                            id="patchPath" 
-                            class="form-input" 
-                            placeholder="Optional patch path..."
-                        >
-
-                    </div>
-
-                    <!-- FTP Ring - 可选 -->
-                    <div class="form-group optional">
-                        <label for="ftpRing">
-                            <i class="fas fa-ring"></i> ftp ring
-                        </label>
-                        <select id="ftpRing" class="form-select">
-                            <option value="none">none</option>
-                            <option value="all">all</option>
-                        </select>
-
-                    </div>
-
-                    <!-- File Type - 可选 -->
-                    <div class="form-group optional">
-                        <label for="fileType">
-                            <i class="fas fa-file-archive"></i> file type
-                        </label>
-                        <select id="fileType" class="form-select">
-                            <option value="tar">tar</option>
-                            <option value="bin">bin</option>
-                        </select>
-
-                    </div>
-
-                    <!-- Args - 自动生成 -->
-                    <div class="form-group auto-generated">
-                        <div class="args-header">
-                            <label>
-                                <i class="fas fa-terminal"></i> args (robot arguments)
-                            </label>
-                            <div class="args-info">
-                                <i class="fas fa-info-circle"></i>
-                                <span id="argsCount">0</span> tags
-                            </div>
-                        </div>
-                        <div class="args-preview" id="argsPreview">
-                            <div class="args-placeholder">
-                                <i class="fas fa-magic"></i>
-                                <p>Auto-generated from selected config</p>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            </div>
-
-            <!-- 右栏：预览和生成 -->
-            <div class="generator-right-panel">
-                <div class="panel-header">
-                    <h2><i class="fas fa-eye"></i> Preview & Generate</h2>
-                    <div class="preview-status" id="previewStatus">
-                        <span class="status-indicator warning">
-                            <i class="fas fa-exclamation-triangle"></i> Fill in FTP path
-                        </span>
-                    </div>
-                </div>
-
-                <!-- YAML 预览 -->
-                <div class="preview-section">
-                    <h3><i class="fas fa-code"></i> File Preview</h3>
-                    <div class="preview-container">
-                        <div class="preview-header">
-                            <span class="file-format">YAML Format (.txt)</span>
-                            <button id="copyPreview" class="btn btn-small btn-secondary" disabled>
-                                <i class="fas fa-copy"></i> Copy
-                            </button>
-                        </div>
-                        <div class="yaml-preview" id="yamlPreview">
-                            <div class="preview-placeholder">
-                                <i class="fas fa-file-code"></i>
-                                <p>Configuration preview will appear here</p>
-                                <small>Fill in the required FTP path to see the preview</small>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- 环境文件选择器 -->
-                <div class="environment-section">
-                    <h3><i class="fas fa-layer-group"></i> Environment Files</h3>
-                    <div class="environment-selector" id="environmentSelector">
-                        
-                        <!-- AT 环境 -->
-                        <div class="env-category" data-env="at">
-                            <div class="env-header">
-                                <div class="env-title">
-                                    <i class="fas fa-server"></i>
-                                    <span>AT Environment</span>
-                                    <div class="env-actions">
-                                        <button class="btn-select-all" data-env="at">Select All</button>
-                                        <button class="btn-toggle-env" data-env="at">
-                                            <i class="fas fa-chevron-down"></i>
-                                        </button>
-                                    </div>
-                                </div>
-                            </div>
-                            <div class="env-content">
-                                <div class="file-group">
-                                    <div class="file-item" data-file="104.txt" data-priority="0">
-                                        <input type="checkbox" id="at_104">
-                                        <label for="at_104">
-                                            <span class="file-name">104.txt</span>
-                                        </label>
-                                    </div>
-                                    <div class="file-item" data-file="105.txt" data-priority="0">
-                                        <input type="checkbox" id="at_105">
-                                        <label for="at_105">
-                                            <span class="file-name">105.txt</span>
-                                        </label>
-                                    </div>
-                                    <div class="file-item" data-file="106.txt" data-priority="0">
-                                        <input type="checkbox" id="at_106">
-                                        <label for="at_106">
-                                            <span class="file-name">106.txt</span>
-                                        </label>
-                                    </div>
-                                    <div class="file-item advanced" data-file="104_25_4bmr.txt" data-priority="1">
-                                        <input type="checkbox" id="at_104_advanced">
-                                        <label for="at_104_advanced">
-                                            <span class="file-name">104_25_4bmr.txt</span>
-                                            <span class="file-badge variant"></span>
-                                        </label>
-                                    </div>
-                                    <div class="file-item advanced" data-file="1022l_105.txt" data-priority="1">
-                                        <input type="checkbox" id="at_105_advanced">
-                                        <label for="at_105_advanced">
-                                            <span class="file-name">1022l_105.txt</span>
-                                            <span class="file-badge variant"></span>
-                                        </label>
-                                    </div>
-                                    <div class="file-item advanced" data-file="106_sec.txt" data-priority="1">
-                                        <input type="checkbox" id="at_106_advanced2">
-                                        <label for="at_106_advanced2">
-                                            <span class="file-name">106_sec.txt</span>
-                                            <span class="file-badge variant"></span>
-                                        </label>
-                                    </div>
-                                    <div class="file-item advanced" data-file="1022m_106.txt" data-priority="1">
-                                        <input type="checkbox" id="at_106_advanced3">
-                                        <label for="at_106_advanced3">
-                                            <span class="file-name">1022m_106.txt</span>
-                                            <span class="file-badge variant"></span>
-                                        </label>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-
-                        <!-- Data 环境 -->
-                        <div class="env-category" data-env="data">
-                            <div class="env-header">
-                                <div class="env-title">
-                                    <i class="fas fa-database"></i>
-                                    <span>Data Environment</span>
-                                    <div class="env-actions">
-                                        <button class="btn-select-all" data-env="data">Select All</button>
-                                        <button class="btn-toggle-env" data-env="data">
-                                            <i class="fas fa-chevron-down"></i>
-                                        </button>
-                                    </div>
-                                </div>
-                            </div>
-                            <div class="env-content">
-                                <div class="file-group">
-                                    <div class="file-item" data-file="2100.txt" data-priority="0">
-                                        <input type="checkbox" id="data_2100">
-                                        <label for="data_2100">
-                                            <span class="file-name">2100.txt</span>
-                                        </label>
-                                    </div>
-                                    <div class="file-item" data-file="2300.txt" data-priority="0">
-                                        <input type="checkbox" id="data_2300">
-                                        <label for="data_2300">
-                                            <span class="file-name">2300.txt</span>
-                                        </label>
-                                    </div>
-                                    <div class="file-item" data-file="2400.txt" data-priority="0">
-                                        <input type="checkbox" id="data_2400">
-                                        <label for="data_2400">
-                                            <span class="file-name">2400.txt</span>
-                                        </label>
-                                    </div>
-                                    <div class="file-item" data-file="2507.txt" data-priority="0">
-                                        <input type="checkbox" id="data_2507">
-                                        <label for="data_2507">
-                                            <span class="file-name">2507.txt</span>
-                                        </label>
-                                    </div>
-                                    <div class="file-item" data-file="2714.txt" data-priority="0">
-                                        <input type="checkbox" id="data_2714">
-                                        <label for="data_2714">
-                                            <span class="file-name">2714.txt</span>
-                                        </label>
-                                    </div>
-                                    <div class="file-item" data-file="2120.txt" data-priority="0">
-                                        <input type="checkbox" id="data_2120">
-                                        <label for="data_2120">
-                                            <span class="file-name">2120.txt</span>
-                                        </label>
-                                    </div>
-                                    <div class="file-item" data-file="vdp88.txt" data-priority="0">
-                                        <input type="checkbox" id="data_vdp88">
-                                        <label for="data_vdp88">
-                                            <span class="file-name">vdp88.txt</span>
-                                        </label>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-
-                        <!-- CES|PTP 环境 -->
-                        <div class="env-category" data-env="ces-ptp">
-                            <div class="env-header">
-                                <div class="env-title">
-                                    <i class="fas fa-network-wired"></i>
-                                    <span>CES | PTP Environment</span>
-                                    <div class="env-actions">
-                                        <button class="btn-select-all" data-env="ces-ptp">Select All</button>
-                                        <button class="btn-toggle-env" data-env="ces-ptp">
-                                            <i class="fas fa-chevron-down"></i>
-                                        </button>
-                                    </div>
-                                </div>
-                            </div>
-                            <div class="env-content">
-                                <div class="file-group">
-                                    <div class="file-item" data-file="CES.txt" data-priority="0">
-                                        <input type="checkbox" id="ces_main">
-                                        <label for="ces_main">
-                                            <span class="file-name">CES.txt</span>
-                                        </label>
-                                    </div>
-                                    <div class="file-item" data-file="PTP1588.txt" data-priority="0">
-                                        <input type="checkbox" id="ptp_main">
-                                        <label for="ptp_main">
-                                            <span class="file-name">PTP1588.txt</span>
-                                        </label>
-                                    </div>
-                                    <div class="file-item" data-file="CES(10).txt" data-priority="0">
-                                        <input type="checkbox" id="ces_10">
-                                        <label for="ces_10">
-                                            <span class="file-name">CES(10).txt</span>
-                                        </label>
-                                    </div>
-                                    <div class="file-item" data-file="PTP1588(10).txt" data-priority="0">
-                                        <input type="checkbox" id="ptp_10">
-                                        <label for="ptp_10">
-                                            <span class="file-name">PTP1588(10).txt</span>
-                                        </label>
-                                    </div>
-                                    <div class="file-item" data-file="PTP1588_2104.txt" data-priority="0">
-                                        <input type="checkbox" id="ptp_2104">
-                                        <label for="ptp_2104">
-                                            <span class="file-name">PTP1588_2104.txt</span>
-                                        </label>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-
-                        <!-- 自定义文件 -->
-                        <div class="env-category" data-env="custom">
-                            <div class="env-header">
-                                <div class="env-title">
-                                    <i class="fas fa-edit"></i>
-                                    <span>Custom Files</span>
-                                    <div class="custom-input-actions">
-                                        <div class="custom-input-group">
-                                            <input 
-                                                type="text" 
-                                                id="customFileName" 
-                                                class="custom-file-input" 
-                                                placeholder="Enter filename (e.g. 108)"
-                                                maxlength="50"
-                                            >
-                                            <button class="btn-add-custom" id="addCustomFile" title="Add custom file to selected files list">
-                                                <i class="fas fa-plus-circle"></i>
-                                                <span class="btn-text">Add</span>
-                                            </button>
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                    
-                    <!-- 选择摘要 -->
-                    <div class="selection-summary" id="selectionSummary">
-                        <div class="summary-header">
-                            <i class="fas fa-list-check"></i>
-                            <span>Selected Files: <span id="selectedCount">0</span></span>
-                            <button id="clearAllFiles" class="btn-clear-all" title="Clear all selections" style="display: none;">
-                                <i class="fas fa-times"></i>
-                            </button>
-                        </div>
-                        <div class="summary-files" id="summaryFiles">
-                            <span class="no-selection">No files selected</span>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- 保存位置选择 -->
-                <div class="save-location-section">
-                    <h3><i class="fas fa-save"></i> Save </h3>
-                    <div class="location-options">
-                        <div class="location-option">
-                            <input type="radio" id="saveLocal" name="saveLocation" value="local">
-                            <label for="saveLocal" class="location-label">
-                                <i class="fas fa-download"></i>
-                                <div class="location-info">
-                                    <span class="location-title">Download to Local</span>
-                                    <small>Save file to your computer's download folder</small>
-                                </div>
-                            </label>
-                        </div>
-                        <div class="location-option">
-                            <input type="radio" id="saveServer" name="saveLocation" value="server" checked>
-                            <label for="saveServer" class="location-label">
-                                <i class="fas fa-server"></i>
-                                <div class="location-info">
-                                    <span class="location-title">Save to Server</span>
-                                    <small>...\Version Management\Dev_Version\Version to V&V\AT</small>
-                                </div>
-                            </label>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- 生成按钮 -->
-                <div class="generate-section">
-                    <button id="generateFile" class="btn btn-primary btn-generate" disabled>
-                        <i class="fas fa-magic"></i>
-                        <span>Generate txt files</span>
-                    </button>
-                    <div class="generate-info" id="generateInfo">
-                        <small><i class="fas fa-info-circle"></i> FTP path is required to generate files</small>
-                    </div>
-                </div>
-            </div>
+      <div class="rail-actions rail-hide-when-collapsed">
+        <div class="rail-btn-row">
+          <span id="txtSelectedBadge" class="mono tabular" style="font-size:var(--fs-xs);color:var(--ink-2);flex:1">已选 0 项</span>
+          <span class="mono tabular" style="font-size:var(--fs-xs);color:var(--ink-3)"><span id="totalConfigs">0</span> cfgs</span>
+          <button id="btnRefreshConfigs" class="btn-ghost" type="button">Refresh</button>
         </div>
+
+        <div class="rail-search-wrap">
+          <input id="cfgSearch" class="rail-search" type="text" placeholder="搜索配置名、描述或参数…" autocomplete="off">
+          <button id="btnClearCfgSearch" class="clear-search-btn" type="button" hidden title="清空搜索">×</button>
+        </div>
+
+        <select id="cfgSort" class="rail-sort-select" title="配置排序方式">
+          <option value="updatedAt:desc">最近更新</option>
+          <option value="updatedAt:asc">最早更新</option>
+          <option value="name:asc">名称 A–Z</option>
+          <option value="name:desc">名称 Z–A</option>
+          <option value="argCount:desc">参数最多</option>
+          <option value="argCount:asc">参数最少</option>
+        </select>
+      </div>
+
+      <div id="cfgList" class="rail-list-scroll rail-hide-when-collapsed"></div>
+      <div id="cfgPagination" class="rail-pagination rail-hide-when-collapsed" hidden></div>
+
+      <div class="rail-footer rail-hide-when-collapsed">
+        <span id="snapshotStamp" class="tabular">正在加载快照…</span>
+        <span id="apiStatus" class="api-status">
+          <span class="status-dot"></span>
+          <span>连接中…</span>
+        </span>
+      </div>
+    </aside>
+
+    <!-- ==================== 2. 中栏：部署参数 + 合并参数 + 环境文件 + 底部临时参数编辑框 ==================== -->
+    <main class="center-stage">
+      <header class="stage-topbar">
+        <div class="topbar-left">
+          <span id="txtMergeStatus" class="mono tabular" style="font-size:var(--fs-xs);color:var(--ink-3)">未选配置（可仅生成基础参数）</span>
+        </div>
+
+        <div class="topbar-right">
+          <button id="btnOpenPalette" class="btn-ghost" type="button" title="检索 Tag 作为临时参数 (Ctrl+K)">
+            <span>标签面板</span>
+            <span class="mono" style="color:var(--ink-4)">Ctrl+K</span>
+          </button>
+
+          <button id="btnTheme" class="btn-icon" type="button" title="切换亮色 / 暗色主题">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <circle cx="8" cy="8" r="3.2"/>
+              <path d="M8 1.5v1.8M8 12.7v1.8M1.5 8h1.8M12.7 8h1.8M3.4 3.4l1.3 1.3M11.3 11.3l1.3 1.3M12.6 3.4l-1.3 1.3M4.7 11.3l-1.3 1.3"/>
+            </svg>
+          </button>
+
+          <button id="btnToggleRight" class="btn-ghost" type="button" title="显示/收起右侧预览与生成面板">
+            <span>预览/生成</span>
+            <span id="rightBadge" class="right-badge-num">0</span>
+          </button>
+        </div>
+      </header>
+
+      <div id="shortcutStrip" class="shortcut-strip">
+        <span>
+          在左侧勾选配置 · 填写 ftp_path · 选择环境文件后生成 · 底部输入框添加临时参数（<kbd>Alt+X</kbd> 切换包含 / 排除，可多行粘贴） · <kbd>Ctrl+K</kbd> 检索 Tag · <kbd>Ctrl+Enter</kbd> 复制 YAML
+        </span>
+        <button id="btnDismissStrip" class="btn-icon" style="width:20px;height:20px" type="button" title="关闭提示">×</button>
+      </div>
+
+      <div class="txt-stage-scroll">
+        <div class="txt-container">
+          <!-- 第 1 区：Parameters -->
+          <section class="txt-block">
+            <div class="block-head">
+              <span class="block-title">1. Parameters（基础部署参数）</span>
+              <span class="opt-label">默认值 none / tar 生成时自动省略</span>
+            </div>
+            <div class="form-grid-2">
+              <div class="field-group span-2">
+                <label class="field-label" for="ftpPath">ftp_path<span class="req-star">*</span></label>
+                <input id="ftpPath" class="field-input mono" type="text" placeholder="\\netstore-ch\..." autocomplete="off" required>
+              </div>
+
+              <div class="field-group span-2">
+                <label class="field-label" for="patchPath">patch_path <span class="opt-label">(optional)</span></label>
+                <input id="patchPath" class="field-input mono" type="text" placeholder="Optional patch path..." autocomplete="off">
+              </div>
+
+              <div class="field-group">
+                <label class="field-label" for="ftpRing">ftp_ring</label>
+                <select id="ftpRing" class="field-input">
+                  <option value="none">none (omit)</option>
+                  <option value="all">all</option>
+                </select>
+              </div>
+
+              <div class="field-group">
+                <label class="field-label" for="fileType">file_type</label>
+                <select id="fileType" class="field-input">
+                  <option value="tar">tar (omit)</option>
+                  <option value="bin">bin</option>
+                </select>
+              </div>
+            </div>
+          </section>
+
+          <!-- 第 2 区：合并参数 -->
+          <section class="txt-block">
+            <div class="block-head">
+              <span class="block-title">2. args（合并后的 Robot Framework 参数）</span>
+              <span id="argsCountBadge" class="mono tabular" style="font-size:var(--fs-xs);color:var(--ink-3)">0 args</span>
+            </div>
+            <div id="mergeWarning" class="merge-warn-line" hidden>
+              注意：合并后的参数同时包含 --suite 与 --include，Robot Framework 会对两者取交集。
+            </div>
+            <div class="merged-args-box">
+              <div id="mergedArgs" class="merged-args-list"></div>
+              <button id="btnArgsAddHint" type="button" class="merged-arg-add">＋ 添加临时参数</button>
+            </div>
+          </section>
+
+          <!-- 第 3 区：Environment Files -->
+          <section class="txt-block">
+            <div class="block-head">
+              <span class="block-title">3. Environment Files（目标环境文件）</span>
+              <span class="block-head-right">
+                <span id="envUpdatedNote" class="opt-label" hidden></span>
+                <button id="btnEditEnvFiles" class="btn-ghost" type="button">编辑列表</button>
+              </span>
+            </div>
+
+            <div id="environmentSelector" class="env-accordion">
+              <div class="field-note">正在加载环境文件列表…</div>
+            </div>
+
+            <!-- Custom Filename -->
+            <div class="custom-file-row">
+              <input id="customFileName" class="field-input mono" style="flex:1" type="text" maxlength="50"
+                     placeholder="自定义文件名（如 108，会自动补 .txt）" autocomplete="off">
+              <button id="btnAddCustomFile" class="btn-secondary" type="button" disabled>Add File</button>
+            </div>
+
+            <!-- Selected Files Summary -->
+            <div class="selected-files-bar">
+              <div class="selected-files-top">
+                <span>Selected Files: <strong id="selectedFilesCount" class="mono tabular">0</strong></span>
+                <button id="btnClearAllFiles" class="btn-micro" type="button" hidden>Clear All</button>
+              </div>
+              <div id="selectedFiles" class="selected-files-pills"></div>
+            </div>
+          </section>
+        </div>
+      </div>
+
+      <!-- 底部悬浮规则编辑框（作为临时参数 Extra RF Argument 输入，带 Tag 自动补全与常用参数组） -->
+      <section id="composerDock" class="composer-dock" aria-label="临时 RF 参数编辑框">
+        <div id="composerHint" class="composer-hint" hidden></div>
+        <div id="composerBox" class="composer-box">
+          <div id="autocompleteMenu" class="autocomplete-menu" hidden role="listbox"></div>
+          <div id="composerTokens" class="composer-tokens">
+            <span id="composerModePrefix" class="composer-mode-prefix" hidden>--exclude</span>
+            <input id="composerInput" class="composer-input" type="text"
+                   placeholder="Extra RF Argument：临时参数，只作用于本次生成（如 --exclude VDP_NA 或 --variable ENV:at；支持 Tag 补全和多行粘贴，回车添加）"
+                   autocomplete="off" spellcheck="false">
+          </div>
+          <div class="composer-footer">
+            <div id="composerModeSwitch" class="seg-switch composer-mode mono" role="radiogroup" aria-label="规则模式">
+              <button type="button" class="seg-btn active" role="radio" aria-checked="true" data-rule-mode="include"
+                      title="包含模式：回车、点击 Tag 加入 --include（Alt+X 切换）">include</button>
+              <button type="button" class="seg-btn" role="radio" aria-checked="false" data-rule-mode="exclude"
+                      title="排除模式：回车、点击 Tag 加入 --exclude（Alt+X 切换）">exclude</button>
+            </div>
+            <span class="composer-sep" aria-hidden="true"></span>
+            <div id="composerPresets" class="composer-presets">
+              <span id="snippetBar" class="snippet-bar">
+                <button id="btnSnippetMore" class="preset-pill" type="button">更多 ▾</button>
+              </span>
+              <button id="btnSaveSnippet" class="preset-pill" type="button" disabled>＋ 存为常用</button>
+            </div>
+            <div class="composer-status">
+              <button id="btnClearComposer" class="preset-pill" type="button" hidden>清空</button>
+              <button id="liveHitPill" class="live-hit-pill" type="button" hidden></button>
+              <button id="btnComposerSubmit" class="composer-submit" type="button" disabled title="添加临时参数 (Enter)">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                  <path d="M12.5 4v5.5H4M6.5 7L3.5 9.5 6.5 12"/>
+                </svg>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- ==================== 3. 右栏：YAML 预览、保存方式与一键生成 ==================== -->
+    <aside id="rightPanel" class="right-panel" aria-label="YAML 预览与生成面板">
+      <div class="panel-header">
+        <span class="panel-title">YAML Format (.txt)</span>
+        <div class="panel-header-right">
+          <span id="previewStatus" class="mono" style="font-size:var(--fs-xs);color:var(--ink-3)">请填写 ftp_path</span>
+          <button id="btnCloseRight" class="btn-icon" type="button" title="收起右侧面板">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="output-section">
+        <pre id="yamlPreview" class="code-block yaml-code-block"></pre>
+        <div id="yamlStatsLine" class="output-stats"></div>
+        <div class="output-cta-row">
+          <button id="btnCopyYaml" class="btn-secondary" type="button" style="width:100%" disabled>Copy YAML Preview</button>
+        </div>
+      </div>
+
+      <div class="txt-right-controls">
+        <div>
+          <div class="field-label" style="margin-bottom:6px">Save Destination</div>
+          <label class="dest-card">
+            <input type="radio" name="saveLocation" value="server" checked>
+            <div>
+              <div class="dest-title">Save to Server</div>
+              <div class="dest-sub">...\Version to V&amp;V\AT</div>
+            </div>
+          </label>
+          <label class="dest-card">
+            <input type="radio" name="saveLocation" value="local">
+            <div>
+              <div class="dest-title">Download Local</div>
+              <div class="dest-sub">浏览器下载目录</div>
+            </div>
+          </label>
+        </div>
+
+        <div class="generate-footer">
+          <button id="btnGenerate" class="btn-primary btn-generate-main" type="button" disabled>
+            Generate TXT Files
+          </button>
+          <div id="generateHint" class="generate-hint">
+            请填写 ftp_path，并至少选择一个目标 .txt 文件。
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- 浮层与对话框容器 -->
+    <div id="paletteBackdrop" class="modal-backdrop" hidden>
+      <div class="modal-card" role="dialog" aria-modal="true" aria-label="Tag 命令面板">
+        <div class="palette-input-row">
+          <span class="mono" style="color:var(--ink-3)">#</span>
+          <input id="paletteInput" class="palette-input" type="text" placeholder="搜索全部 456 个 Tag（同名优先，如 EVPN、BGP、lsp11…）" autocomplete="off">
+          <button class="btn-icon" type="button" data-close-palette aria-label="关闭">×</button>
+        </div>
+        <div id="paletteList" class="palette-list"></div>
+        <div class="palette-foot">
+          <span><kbd class="mono">Enter</kbd> 加入 --include · <kbd class="mono">Shift+Enter</kbd> 加入 --exclude</span>
+          <span><kbd class="mono">Alt+C</kbd> 组合 ci_nightAND · <kbd class="mono">Alt+R</kbd> 组合 regressionAND</span>
+        </div>
+      </div>
     </div>
 
-    <!-- 通知提示 -->
-    <div id="notification" class="notification"></div>
+    <div id="dialogBackdrop" class="modal-backdrop" hidden></div>
+    <div id="toastWrap" class="toast-wrap"></div>
+  </div>
 
-    <script src="data.js"></script>
-    <script src="script.js"></script>
-    <script src="config-generator.js"></script>
+  <script src="config.js"></script>
+  <script src="data/suite-tags.js"></script>
+  <script src="rf-engine.js"></script>
+  <script src="api-client.js"></script>
+  <script src="ui-common.js"></script>
+  <script src="config-generator.js"></script>
 </body>
-</html> 
+</html>

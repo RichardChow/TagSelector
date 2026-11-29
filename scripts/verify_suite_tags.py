@@ -20,9 +20,20 @@ import sys
 
 from robot.running import TestSuite
 
+from extract_suite_tags import EXCLUDE_DIRS, EXCLUDE_ROOT_FILES
+
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_SUITE_DIR = os.path.normpath(os.path.join(REPO_ROOT, "..", "..", "Case", "test_suite"))
 DEFAULT_JSON = os.path.join(REPO_ROOT, "output", "test_suite_tags.json")
+
+
+def is_excluded(rel_path):
+    parts = rel_path.split("/")
+    if any(p in EXCLUDE_DIRS or p.startswith("__pycache__") for p in parts[:-1]):
+        return True
+    if len(parts) == 1 and parts[0].lower() in EXCLUDE_ROOT_FILES:
+        return True
+    return False
 
 
 def norm(tags):
@@ -55,6 +66,8 @@ def runtime_cases(suite_dir):
 
     def visit(suite):
         rel = os.path.relpath(suite.source, suite_dir).replace(os.sep, "/")
+        if rel != "." and is_excluded(rel):
+            return
         for test in suite.tests:
             cases[(rel, test.name)].append(norm(test.tags))
         for child in suite.suites:

@@ -1,5699 +1,2700 @@
-// Excel解析专用的测试标签选择器应用
+/**
+ * TagSelector v2 — Composer Workbench Main Controller (tag-selector.html).
+ * Implements docs/DESIGN_SYSTEM.md Section 8 specifications.
+ */
+(function () {
+    'use strict';
 
-// 服务器数据管理类（共享数据版本）
-class ServerDataManager {
-    constructor() {
-        // 方案1：独立Python API服务器（推荐）
-        this.baseUrl = 'http://10.91.90.109:5000/jenkins/109/api';
-        
-        // 方案2：如果Python API与Jenkins同端口，使用相对路径
-        // this.baseUrl = '/jenkins/109/api';
-        
-        // 方案3：如果部署在其他机器，修改IP地址
-        // this.baseUrl = 'http://your-api-server:5000/jenkins/109/api';
+    const RF = window.RFEngine;
+    const UI = window.UI;
+    const el = UI.el;
+    const CONFIG = window.APP_CONFIG || {};
+    const TAX = CONFIG.tagTaxonomy || RF.DEFAULT_TAXONOMY;
+
+    const DRAFT_SESSION_KEY = 'ts.selector.draft';
+    const HANDOFF_SESSION_KEY = 'ts.handoff.toTxt';
+
+    function deepClone(obj) {
+        return JSON.parse(JSON.stringify(obj));
     }
 
-    // 保存当前解析的数据
-    async saveCurrentData(data) {
-        try {
-            const response = await fetch(`${this.baseUrl}/saveCurrentData`, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
+    function formatSnippetTitle(snp) {
+        const lines = Array.isArray(snp.args) ? [...snp.args] : [];
+        const createdBy = snp.createdBy || '匿名';
+        const dateStr = UI.shortDate(snp.createdAt || snp.updatedAt);
+        let footer = `创建：${createdBy}${dateStr ? ' · ' + dateStr : ''}`;
+        if (snp.updatedBy && snp.updatedBy !== createdBy) {
+            footer += ` · 最后修改：${snp.updatedBy}`;
+        }
+        return lines.concat(['', footer]).join('\n');
+    }
+
+    function truncateSnippetName(name) {
+        const s = String(name || '');
+        return s.length > 16 ? `${s.slice(0, 16)}…` : s;
+    }
+
+    function ownerInitials(name) {
+        const clean = String(name || '').trim();
+        if (!clean) return '?';
+        const parts = clean.split(/[\s_\-]+/).filter(Boolean);
+        if (parts.length >= 2) {
+            return (parts[0][0] + parts[1][0]).toUpperCase();
+        }
+        const caps = clean.match(/[A-Z]/g);
+        if (caps && caps.length >= 2) {
+            return (caps[0] + caps[1]).toUpperCase();
+        }
+        return clean.slice(0, 2).toUpperCase();
+    }
+
+    class TagSelectorWorkbench {
+        constructor() {
+            this.api = new window.TagSelectorAPI(CONFIG);
+            this.model = null;
+
+            // Explorer state (Section 8.2: tree collapsed by default, All team, no owner, muted hidden)
+            this.teamFilter = 'all';
+            this.ownerFilter = '';
+            this.searchTerm = '';
+            this.showMutedTags = false;
+            this.expandedIds = new Set();
+            this.focusedNodeId = null;
+
+            // Rule state & evaluation
+            this.rules = this._emptyRules();
+            this.evalResult = null;
+            this.outputFormat = 'txt';
+            this.matchedFilter = '';
+            this.expandedMatchedSuites = new Set();
+            this.displayedHitCount = 0;
+            this.animFrame = null;
+
+            // Config management & performance cache (Section 8.8 & 8.11)
+            this.savedConfigs = [];
+            this.pinnedConfigs = [];
+            this.cfgSearchTerm = '';
+            this.manageSearchTerm = '';
+            this.activeConfig = null; // { id, name, originalArgs, originalRules }
+            this.hasUnsavedChanges = false;
+            this.pendingReplaceConfigId = null;
+            this.pendingDraftActiveId = null;
+            this.configHitCache = new Map(); // argsKey -> cases count
+
+            // Shared snippets (read-only usage on selector page, Section 18.7.4)
+            this.snippets = [];
+            this.snippetsSource = 'cache';
+            this.snippetsErrorStatus = null;
+
+            // Shared team default settings (quickPresets section, Section 19.2 & 19.4)
+            this.quickPresetsSec = null;
+            this.settingsHistory = [];
+            this.settingsSource = 'cache';
+            this.settingsErrorStatus = null;
+
+            this.els = this._cacheDom();
+            this._initShell();
+            this._restoreSessionDraft();
+            this._bindEvents();
+            this.init();
+        }
+
+        _emptyRules() {
+            return {
+                includes: [],
+                excludes: [...(TAX.defaultExcludes || [])],
+                suites: [],
+                tests: [],
+                customArgs: []
+            };
+        }
+
+        _cacheDom() {
+            const ids = [
+                'app', 'leftRail', 'btnToggleLeft', 'btnNewBlank', 'btnOpenManage',
+                'cfgSearch', 'btnClearCfgSearch', 'cfgList', 'snapshotStamp', 'apiStatus',
+                'teamTabs', 'ownerSelect', 'treeSearch', 'btnClearTreeSearch',
+                'btnOpenPalette', 'btnToggleMuted', 'btnExpandTop', 'btnTheme',
+                'btnToggleRight', 'rightBadge', 'shortcutStrip', 'btnDismissStrip',
+                'treeScroll', 'composerDock', 'composerHint', 'composerBox',
+                'autocompleteMenu', 'composerTokens', 'composerModePrefix', 'composerInput',
+                'composerModeSwitch', 'composerPresets', 'btnEditPresets', 'snippetBar', 'btnSnippetMore',
+                'btnClearComposer', 'liveHitPill', 'liveHitNumber', 'btnComposerSubmit',
+                'rightPanel', 'btnCloseRight', 'fmtSwitch', 'outputCode', 'outputStats',
+                'btnCopyOutput', 'btnSaveConfig', 'btnSendToTxt',
+                'matchedCount', 'matchedFilter', 'matchedList',
+                'importAllInput', 'importSingleInput', 'importReplaceInput'
+            ];
+            const out = {};
+            ids.forEach(id => { out[id] = document.getElementById(id); });
+            out.treeSearchKbd = this.els ? null : document.querySelector('#treeSearch + .kbd-hint');
+            return out;
+        }
+
+        _initShell() {
+            UI.nav.bindShellLinks(this.els.leftRail);
+            UI.theme.init(this.els.btnTheme);
+            UI.shortcutStrip.init(this.els.shortcutStrip, this.els.btnDismissStrip);
+
+            // Responsive defaults applied once on load (Section 6.6)
+            const w = window.innerWidth;
+            if (w < 1080) this.els.app.classList.add('left-collapsed');
+            if (w < 1280) this.els.app.classList.add('right-collapsed');
+
+            this.composer = new UI.Composer({
+                inputEl: this.els.composerInput,
+                tokensEl: this.els.composerTokens,
+                menuEl: this.els.autocompleteMenu,
+                submitBtn: this.els.btnComposerSubmit,
+                clearBtn: this.els.btnClearComposer,
+                modeSwitchEl: this.els.composerModeSwitch,
+                modePrefixEl: this.els.composerModePrefix,
+                placeholders: {
+                    include: '输入 Tag、RF 表达式（如 ci_nightANDBGP）或 --exclude / --suite 参数，回车添加；可多行粘贴…',
+                    exclude: '输入要排除的 Tag 或表达式，回车加入 --exclude（Alt+X 切回包含）'
                 },
-                body: JSON.stringify({ data: data })
+                getModel: () => this.model,
+                showMuted: () => this.showMutedTags,
+                mode: 'selector',
+                onCommit: (text) => this._commitComposerRule(text),
+                onCommitBatch: (lines) => this._commitComposerBatch(lines),
+                onBackspaceEmpty: () => this._removeLastRuleToken(),
+                onClear: () => this._resetBlank()
             });
 
-            if (!response.ok) {
-                throw new Error(`HTTP error! status: ${response.status}`);
-            }
-
-            const result = await response.json();
-            console.log('✅ 当前数据已保存到服务器');
-            return result;
-        } catch (error) {
-            console.error('❌ 保存数据到服务器失败:', error);
-            // 降级到localStorage作为备用
-            localStorage.setItem('currentFeatureData', JSON.stringify(data));
-            console.log('📝 降级保存到本地localStorage');
-            throw error;
-        }
-    }
-
-    // 加载当前解析的数据
-    async loadCurrentData() {
-        try {
-            const response = await fetch(`${this.baseUrl}/loadCurrentData`);
-            
-            if (!response.ok) {
-                if (response.status === 404) {
-                    console.log('📝 服务器中没有保存的数据');
-                    return null;
-                }
-                throw new Error(`HTTP error! status: ${response.status}`);
-            }
-
-            const result = await response.json();
-            console.log('✅ 从服务器加载已保存的数据');
-            return result.data;
-        } catch (error) {
-            console.error('❌ 从服务器加载数据失败:', error);
-            // 降级到localStorage作为备用
-            const saved = localStorage.getItem('currentFeatureData');
-            if (saved) {
-                console.log('📝 降级从本地localStorage加载');
-                return JSON.parse(saved);
-            }
-            return null;
-        }
-    }
-
-    // 清除当前数据
-    async clearCurrentData() {
-        try {
-            const response = await fetch(`${this.baseUrl}/clearCurrentData`, {
-                method: 'DELETE',
-                headers: {
-                    'Content-Type': 'application/json',
-                }
-            });
-
-            if (!response.ok) {
-                throw new Error(`HTTP error! status: ${response.status}`);
-            }
-
-            console.log('✅ 服务器数据已清除');
-            // 同时清除本地备用数据
-            localStorage.removeItem('currentFeatureData');
-        } catch (error) {
-            console.error('❌ 清除服务器数据失败:', error);
-            // 降级操作
-            localStorage.removeItem('currentFeatureData');
-            throw error;
-        }
-    }
-
-    // 检查是否有保存的数据
-    async hasSavedData() {
-        try {
-            const response = await fetch(`${this.baseUrl}/checkData`);
-            if (!response.ok) {
-                return false;
-            }
-            const result = await response.json();
-            return result.exists;
-        } catch (error) {
-            console.error('❌ 检查服务器数据失败:', error);
-            // 降级检查
-            return localStorage.getItem('currentFeatureData') !== null;
-        }
-    }
-
-    // 保存用户配置
-    async saveConfigs(configs) {
-        try {
-            const response = await fetch(`${this.baseUrl}/saveConfigs`, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                },
-                body: JSON.stringify({ configs: configs })
-            });
-
-            if (!response.ok) {
-                throw new Error(`HTTP error! status: ${response.status}`);
-            }
-
-            console.log('✅ 配置已保存到服务器');
-        } catch (error) {
-            console.error('❌ 保存配置到服务器失败:', error);
-            // 降级到localStorage
-            localStorage.setItem('testConfigs', JSON.stringify(configs));
-            throw error;
-        }
-    }
-
-    // 加载用户配置
-    async loadConfigs() {
-        try {
-            const response = await fetch(`${this.baseUrl}/loadConfigs`);
-            
-            if (!response.ok) {
-                if (response.status === 404) {
-                    return [];
-                }
-                throw new Error(`HTTP error! status: ${response.status}`);
-            }
-
-            const result = await response.json();
-            console.log('✅ 从服务器加载配置');
-            return result.configs || [];
-        } catch (error) {
-            console.error('❌ 从服务器加载配置失败:', error);
-            // 降级到localStorage
-            const saved = localStorage.getItem('testConfigs');
-            return saved ? JSON.parse(saved) : [];
-        }
-    }
-
-    // 获取数据统计信息
-    async getDataInfo() {
-        try {
-            const response = await fetch(`${this.baseUrl}/getDataInfo`);
-            
-            if (!response.ok) {
-                return null;
-            }
-
-            const result = await response.json();
-            return result.info;
-        } catch (error) {
-            console.error('❌ 获取服务器数据信息失败:', error);
-            // 降级处理
-            const saved = localStorage.getItem('currentFeatureData');
-            if (saved) {
-                const data = JSON.parse(saved);
-                return {
-                    source: data.source || '本地数据',
-                    savedAt: data.lastUpdated || new Date().toISOString(),
-                    groupCount: data.featureGroups ? data.featureGroups.length : 0
-                };
-            }
-            return null;
-        }
-    }
-}
-
-class TestSelectorApp {
-    constructor() {
-        this.selectedTests = [];
-        this.serverDataManager = new ServerDataManager(); // 服务器数据管理器
-        // 初始使用默认数据，异步加载服务器数据
-        this.currentData = testFeatureData;
-        this.expandedGroups = new Set();
-        this.expandedSubGroups = new Set();
-        this.tooltip = document.getElementById('tooltip');
-        this.searchTerm = '';
-        this.filteredData = null;
-        this.savedConfigs = []; // 保存的配置列表
-        this.configSearchTerm = ''; // 配置搜索项
-        this.filteredConfigs = []; // 过滤后的配置列表
-        this.configModalSearchTerm = ''; // 配置模态框搜索项
-        this.filteredConfigsForModal = []; // 模态框过滤后的配置列表
-        this.isExpandAllMode = false; // 标记是否处于"展开全部"状态
-        this.pendingImportReplaceId = null; // 待替换的配置ID（用于单个配置导入）
-        
-        // ===== 活跃配置状态管理 =====
-        this.activeConfig = null; // 当前活跃编辑的配置 {id, name, originalTests}
-        this.hasUnsavedChanges = false; // 是否有未保存的更改
-        
-        // ===== 堆叠视图状态管理 =====
-        this.isStackView = true; // 默认使用堆叠视图
-        this.stackOrder = []; // 堆叠卡片顺序
-        this.currentStackIndex = 0; // 当前激活的卡片索引
-        this.stackWheelHandler = null; // 滚轮事件处理器
-        this.stackClickHandler = null; // 点击事件处理器
-        this.stackContainer = null; // 堆叠容器引用
-        
-        // ===== 下拉菜单状态管理 =====
-        this.dropdownCloseTimeout = null; // 下拉菜单延迟关闭超时器
-        this.activeDropdownEvents = null; // 当前活跃的下拉菜单事件处理器
-        
-        this.init();
-    }
-
-    async init() {
-        console.log('🚀 初始化测试标签选择器应用...');
-        // 设置全局引用以支持描述展开/收起功能
-        window.testApp = this;
-        
-        // 先渲染默认数据
-        this.renderFeatureGroups();
-        this.bindEventListeners();
-        this.updateDisplay();
-        
-        // 异步加载服务器数据和配置
-        try {
-            await this.loadServerData();
-            await this.loadServerConfigs();
-        } catch (error) {
-            console.warn('⚠️ 服务器数据加载失败，使用默认数据:', error);
-        }
-        
-        await this.updateDataStatusDisplay(); // 更新数据状态显示
-        console.log('✅ 应用初始化完成');
-    }
-
-    // 异步加载服务器数据
-    async loadServerData() {
-        try {
-            const serverData = await this.serverDataManager.loadCurrentData();
-            if (serverData) {
-                this.currentData = serverData;
-                this.renderFeatureGroups();
-                this.updateDisplay();
-                console.log('✅ 已从服务器加载数据');
-                this.showNotification('已加载服务器数据', 'success');
-            }
-        } catch (error) {
-            console.error('❌ 加载服务器数据失败:', error);
-        }
-    }
-
-    // 异步加载服务器配置
-    async loadServerConfigs() {
-        try {
-            this.savedConfigs = await this.serverDataManager.loadConfigs();
-            this.filteredConfigs = [...this.savedConfigs];
-            this.filteredConfigsForModal = [...this.savedConfigs];
-            this.updateConfigHistoryDisplay();
-            this.updateSaveButton();
-            console.log('✅ 已从服务器加载配置');
-        } catch (error) {
-            console.error('❌ 加载服务器配置失败:', error);
-        }
-    }
-
-    renderFeatureGroups() {
-        const container = document.getElementById('featureGroups');
-        if (!container) return;
-        
-        container.innerHTML = '';
-        
-        // 根据搜索状态决定渲染的数据
-        const dataToRender = this.filteredData || this.currentData;
-        if (!dataToRender?.featureGroups) return;
-
-        dataToRender.featureGroups.forEach(group => {
-            const groupElement = this.createGroupElement(group);
-            container.appendChild(groupElement);
-        });
-    }
-
-    createGroupElement(group) {
-        const isExpanded = this.expandedGroups.has(group.id);
-        const hasSubGroups = group.features.some(f => f.subFeatures?.length > 0);
-        
-        // 计算统计信息
-        const stats = this.calculateGroupStats(group);
-        const statsClass = stats.selected > 0 ? 'has-selection' : '';
-        
-        // 获取group级别的可用测试类型
-        const availableTestLevels = this.getAvailableTestLevelsForGroup(group);
-        const hasBatchSelect = availableTestLevels.length > 0;
-        
-        const groupDiv = document.createElement('div');
-        groupDiv.className = `feature-group ${group._highlighted ? 'search-highlighted' : ''}`;
-        groupDiv.dataset.groupId = group.id;
-
-        // 高亮组名和描述
-        const highlightedName = this.highlightSearchTerm(group.name);
-        const highlightedDescription = group.description ? this.highlightSearchTerm(group.description) : '';
-
-        groupDiv.innerHTML = `
-            <div class="group-header ${isExpanded ? 'active' : ''}" data-group-id="${group.id}">
-                <div class="group-header-left">
-                    <div class="group-name">${highlightedName}</div>
-                    ${group.description ? `<div class="group-description">${highlightedDescription}</div>` : ''}
-                    ${hasSubGroups ? `<div class="group-info"><i class="fas fa-layer-group"></i> sub feature tag</div>` : ''}
-                </div>
-                <div class="group-header-right">
-                    <div class="group-stats">
-                        <span class="group-stats-item ${statsClass}">
-                            <i class="fas fa-tags"></i>
-                            Total: ${stats.total} | Selected: ${stats.selected}
-                        </span>
-                    </div>
-                    ${hasBatchSelect ? `
-                        <div class="batch-select-container">
-                            <button class="batch-select-btn group-batch-select" data-group-id="${group.id}" title="Batch select the entire group">
-                                <i class="fas fa-magic"></i>
-                                <span>Batch Select</span>
-                                <i class="fas fa-chevron-down dropdown-arrow"></i>
-                            </button>
-                            <div class="batch-select-dropdown" id="group_dropdown_${group.id}">
-                                ${this.generateGroupBatchSelectOptions(group, availableTestLevels)}
-                            </div>
-                        </div>
-                    ` : ''}
-                    <i class="fas fa-chevron-down group-toggle ${isExpanded ? '' : 'collapsed'}"></i>
-                </div>
-            </div>
-            <div class="features-list ${isExpanded ? 'expanded' : ''}" data-group-id="${group.id}">
-                ${group.features.map(feature => this.createFeatureElement(feature, group.id)).join('')}
-            </div>
-        `;
-        return groupDiv;
-    }
-
-    createFeatureElement(feature, groupId) {
-        if (feature.subFeatures?.length > 0) {
-            return this.createSubFeatureGroupElement(feature, groupId);
-        }
-        return this.createSimpleFeatureElement(feature, groupId);
-    }
-
-    createSubFeatureGroupElement(parentFeature, groupId) {
-        const isExpanded = this.expandedSubGroups.has(parentFeature.id);
-        
-        // 检查有哪些可用的test_level选项
-        const availableTestLevels = this.getAvailableTestLevelsForFeature(parentFeature);
-        
-        // 高亮功能名称
-        const highlightedName = this.highlightSearchTerm(this.truncateText(parentFeature.name, 50));
-        const featureClassWithHighlight = `sub-feature-group ${parentFeature._highlighted ? 'search-highlighted' : ''}`;
-        
-        // 生成唯一的功能ID用于折叠功能
-        const parentToggleId = `feature_${parentFeature.id}`;
-        
-        return `
-            <div class="${featureClassWithHighlight}" data-feature-id="${parentFeature.id}">
-                <!-- 统一的feature header样式，与普通feature tag保持一致 -->
-                <div class="feature-header" data-feature-id="${parentFeature.id}">
-                    <div class="feature-header-main">
-                        <div class="feature-name">
-                            <i class="fas fa-folder-open parent-feature-icon" title="包含子功能"></i>
-                            <span class="truncated-text" title="${parentFeature.name}">${highlightedName}</span>
-                            <span class="sub-features-count">
-                                <i class="fas fa-list"></i> ${parentFeature.subFeatures.length}
-                            </span>
-                        </div>
-                        ${parentFeature.description ? `
-                            <div class="feature-description">${this.truncateText(parentFeature.description, 80)}</div>
-                        ` : ''}
-                    </div>
-                    <div class="feature-actions">
-                        ${availableTestLevels.length > 0 ? `
-                            <div class="batch-select-container">
-                                <button class="batch-select-btn" data-parent-feature-id="${parentFeature.id}" title="Batch select the feature">
-                                    <i class="fas fa-magic"></i>
-                                    <span>Batch Select</span>
-                                    <i class="fas fa-chevron-down dropdown-arrow"></i>
-                                </button>
-                                <div class="batch-select-dropdown" id="dropdown_${parentFeature.id}">
-                                    ${this.generateBatchSelectOptions(parentFeature, availableTestLevels)}
-                                </div>
-                            </div>
-                        ` : ''}
-                        <button class="feature-expand-btn" 
-                                onclick="window.testApp.toggleSubGroup('${parentFeature.id}')"
-                                title="${isExpanded ? '收起子功能' : '展开子功能'}"
-                                data-expanded="${isExpanded}">
-                            <i class="fas fa-chevron-down"></i>
-                        </button>
-                    </div>
-                </div>
-                
-                <!-- 子功能列表 -->
-                <div class="sub-features-list ${isExpanded ? 'expanded' : ''}" data-feature-id="${parentFeature.id}">
-                    ${parentFeature.subFeatures.map(subFeature => 
-                        this.createSimpleFeatureElement(subFeature, groupId, parentFeature.id)
-                    ).join('')}
-                </div>
-            </div>
-        `;
-    }
-
-    createSimpleFeatureElement(feature, groupId, parentFeatureId = null) {
-        const featureClass = parentFeatureId ? 'sub-feature-item' : 'feature-item';
-        const dataAttributes = parentFeatureId ? 
-            `data-feature-id="${feature.id}" data-group-id="${groupId}" data-parent-feature-id="${parentFeatureId}"` :
-            `data-feature-id="${feature.id}" data-group-id="${groupId}"`;
-
-        // 获取confidence信息（从任何一个非空的test level中提取）
-        let confidence = '';
-        if (feature.tests && this.currentData?.testLevels) {
-            for (const testLevel of this.currentData.testLevels) {
-                const testData = feature.tests[testLevel];
-                if (testData && testData.confidence && !testData.isEmpty) {
-                    confidence = testData.confidence;
-                    break; // 使用第一个非空的confidence
-                }
-            }
-        }
-
-        // 处理功能详情信息（放到折叠内容中）
-        let detailsHtml = '';
-        if (feature.owner || feature.suiteName || feature.remark || confidence) {
-            detailsHtml = `
-                <div class="feature-details">
-                    ${feature.owner ? `<span class="detail-item"><i class="fas fa-user"></i> ${feature.owner}</span>` : ''}
-                    ${feature.suiteName ? `<span class="detail-item"><i class="fas fa-folder"></i> ${this.truncateText(feature.suiteName, 30)}</span>` : ''}
-                    ${confidence ? `<span class="detail-item"><i class="fas fa-info-circle"></i> <span class="truncated-text" title="${confidence}">${this.truncateText(confidence, 30)}</span></span>` : ''}
-                    ${feature.remark ? `<span class="detail-item"><i class="fas fa-comment"></i> <span class="truncated-text" title="${feature.remark}">${this.truncateText(feature.remark, 25)}</span></span>` : ''}
-                </div>
-            `;
-        }
-
-        // 检查是否有新格式的test_level数据
-        const hasTestLevels = this.currentData?.testLevels && this.currentData.testLevels.length > 0;
-        
-        let testOptionsHtml = '';
-        if (hasTestLevels) {
-            // 新格式：支持多个test_level
-            testOptionsHtml = this.createTestLevelOptions(feature, hasTestLevels);
-        } else {
-            // 兼容老格式：CI Night和Regression
-            const ciNightTime = formatTime(feature.tests?.ci_night?.time || 5);
-            const regressionTime = formatTime(feature.tests?.regression?.time || 10);
-            
-            testOptionsHtml = `
-                <div class="feature-times">
-                    <span class="time-ci"><i class="fas fa-moon"></i> CI Night: ${ciNightTime}</span>
-                    <span class="time-regression"><i class="fas fa-sync-alt"></i> Regression: ${regressionTime}</span>
-                </div>
-                <div class="test-options">
-                    <div class="tag-selector">
-                        <input type="radio" 
-                               id="ci_night_${feature.id}" 
-                               name="test_${feature.id}" 
-                               value="ci_night" 
-                               data-feature-id="${feature.id}"
-                               data-time="${feature.tests?.ci_night?.time || 5}">
-                        <label for="ci_night_${feature.id}" class="tag-label ci-night">
-                            <i class="fas fa-moon"></i> CI Night
-                        </label>
-                    </div>
-                    <div class="tag-selector">
-                        <input type="radio" 
-                               id="regression_${feature.id}" 
-                               name="test_${feature.id}" 
-                               value="regression" 
-                               data-feature-id="${feature.id}"
-                               data-time="${feature.tests?.regression?.time || 10}">
-                        <label for="regression_${feature.id}" class="tag-label regression">
-                            <i class="fas fa-sync-alt"></i> Regression
-                        </label>
-                    </div>
-                </div>
-            `;
-        }
-
-        // 高亮功能名称
-        const highlightedName = this.highlightSearchTerm(this.truncateText(feature.name, 50));
-        const featureClassWithHighlight = `${featureClass} ${feature._highlighted ? 'search-highlighted' : ''}`;
-        
-        // 生成唯一的功能ID用于折叠功能
-        const featureToggleId = `feature_${feature.id}`;
-        
-        return `
-            <div class="${featureClassWithHighlight}" ${dataAttributes}>
-                <div class="feature-header">
-                    <div class="feature-header-main">
-                        <div class="feature-name">
-                            ${parentFeatureId ? '<i class="fas fa-angle-right" style="margin-right: 5px; color: #666;"></i>' : ''}
-                            <span class="truncated-text" title="${feature.name}">${highlightedName}</span>
-                        </div>
-                    </div>
-                    <button class="feature-expand-btn" 
-                            onclick="window.testApp.toggleFeatureDetails('${featureToggleId}')"
-                            title="查看详情"
-                            data-expanded="false">
-                        <i class="fas fa-chevron-down"></i>
-                    </button>
-                </div>
-                <div class="feature-details-container collapsed" id="${featureToggleId}">
-                    <div class="feature-test-content">
-                        ${detailsHtml}
-                        ${testOptionsHtml}
-                    </div>
-                </div>
-            </div>
-        `;
-    }
-
-    // 创建test_level选项
-    createTestLevelOptions(feature, hasTestLevels) {
-        if (!hasTestLevels || !this.currentData.testLevels) {
-            return '';
-        }
-
-        let html = '<div class="test-levels-info">';
-        
-        // 显示test_level信息 - 显示所有test_level，包括空的
-        this.currentData.testLevels.forEach(testLevel => {
-            const testData = feature.tests[testLevel];
-            if (testData) {
-                const isEmpty = testData.isEmpty;
-                const grayClass = isEmpty ? 'grayed-out' : '';
-                const icon = isEmpty ? '<i class="fas fa-minus" style="color:#6c757d;"></i>' : '<i class="fas fa-circle" style="color:#6c757d; font-size: 0.6rem;"></i>';
-                const time = isEmpty ? '' : formatTime(testData.time);
-                const displayTime = time || (isEmpty ? '0M' : '0M');
-                const description = testData.description || '';
-                
-                // 生成唯一的描述ID
-                const descriptionId = `desc_${testLevel}_${feature.id}`;
-                
-                // 当数据为空时，将"无测试数据"放在同一行，否则单独显示描述
-                let testLevelNameWithEmpty = '';
-                let descriptionHtml = '';
-                
-                if (isEmpty) {
-                    // 空数据时，将"无测试数据"放在test_level名称后面的括号中
-                    testLevelNameWithEmpty = `${testLevel}<span class="test-level-empty-data">（无测试数据）</span>`;
-                } else {
-                    testLevelNameWithEmpty = testLevel;
-                    if (description) {
-                        // 有数据且有描述时，添加折叠的描述区域
-                        descriptionHtml = `
-                            <div class="test-level-description-container ${grayClass}" id="container_${descriptionId}">
-                                <div class="test-level-description collapsed" id="${descriptionId}">
-                                    ${this.formatTestDescriptionForCollapse(description, testLevel, feature.id, grayClass)}
-                                </div>
-                            </div>
-                        `;
-                    }
-                }
-                
-                // 决定是否显示展开按钮
-                const hasExpandButton = !isEmpty && description;
-                const expandButtonHtml = hasExpandButton ? `
-                    <button class="test-level-expand-btn" 
-                            onclick="window.testApp.toggleTestLevelDescription('${descriptionId}')"
-                            title="查看测试描述"
-                            data-expanded="false">
-                        <i class="fas fa-chevron-down"></i>
-                    </button>
-                ` : '';
-                
-                html += `
-                    <div class="test-level-info ${grayClass}">
-                        <div class="test-level-header">
-                            <div class="test-level-main">
-                                <span class="test-level-icon">${icon}</span>
-                                <span class="test-level-name">${testLevelNameWithEmpty}</span>
-                                <span class="test-level-time">${displayTime}</span>
-                            </div>
-                            ${expandButtonHtml}
-                        </div>
-                        ${descriptionHtml}
-                    </div>
-                `;
-            } else {
-                // 如果testData不存在，显示为灰色空项，格式：weekly_regression（无测试数据）0分钟
-                html += `
-                    <div class="test-level-info grayed-out">
-                        <div class="test-level-header">
-                            <div class="test-level-main">
-                                <span class="test-level-icon"><i class="fas fa-minus" style="color:#6c757d; font-size: 0.6rem;"></i></span>
-                                <span class="test-level-name">${testLevel}<span class="test-level-empty-data">（无测试数据）</span></span>
-                                <span class="test-level-time">0分钟</span>
-                            </div>
-                        </div>
-                    </div>
-                `;
-            }
-        });
-        
-        html += '</div>';
-        
-        // 创建选择选项 - 只显示有效的test_level选项
-        html += '<div class="test-options">';
-        this.currentData.testLevels.forEach(testLevel => {
-            const testData = feature.tests[testLevel];
-            if (testData && !testData.isEmpty) {
-                const originalName = this.getOriginalTestLevelName(testLevel);
-                const icon = this.getTestLevelIcon(testLevel);
-                
-                html += `
-                    <div class="tag-selector">
-                        <input type="radio" 
-                               id="${testLevel}_${feature.id}" 
-                               name="test_${feature.id}" 
-                               value="${testLevel}" 
-                               data-feature-id="${feature.id}"
-                               data-time="${testData.time}">
-                        <label for="${testLevel}_${feature.id}" class="tag-label ${testLevel}">
-                            <i class="fas ${icon}"></i> ${originalName}
-                        </label>
-                    </div>
-                `;
-            }
-        });
-        html += '</div>';
-        
-        return html;
-    }
-
-    // 格式化折叠式测试描述
-    formatTestDescriptionForCollapse(description, testLevel, featureId, grayClass = '') {
-        if (!description) {
-            return '';
-        }
-
-        const maxLength = 150; // 截断长度
-        
-        if (description.length <= maxLength) {
-            // 短描述直接显示
-            return description;
-        } else {
-            // 长描述需要截断和展开功能
-            const truncatedText = description.substring(0, maxLength);
-            const remainingText = description.substring(maxLength);
-            const fullDescriptionId = `full_desc_${testLevel}_${featureId}`;
-            const previewDescriptionId = `preview_desc_${testLevel}_${featureId}`;
-            
-            return `
-                <span class="description-preview" id="${previewDescriptionId}">
-                    ${truncatedText}...
-                    <br><a href="javascript:void(0)" class="expand-link" onclick="window.testApp.toggleFullDescription('${testLevel}_${featureId}', true)">
-                        <i class="fas fa-chevron-down"></i> Expand details
-                    </a>
-                </span>
-                <span class="description-full" id="${fullDescriptionId}" style="display: none;">
-                    ${description}
-                    <br><a href="javascript:void(0)" class="collapse-link" onclick="window.testApp.toggleFullDescription('${testLevel}_${featureId}', false)">
-                        <i class="fas fa-chevron-up"></i> Collapse
-                    </a>
-                </span>
-            `;
-        }
-    }
-
-    // 切换test_level描述的显示/隐藏
-    toggleTestLevelDescription(descriptionId) {
-        const container = document.getElementById(`container_${descriptionId}`);
-        const description = document.getElementById(descriptionId);
-        const button = document.querySelector(`button[onclick*="${descriptionId}"]`);
-        const icon = button?.querySelector('i');
-        
-        if (!container || !description || !button) return;
-        
-        const isExpanded = button.getAttribute('data-expanded') === 'true';
-        
-        if (isExpanded) {
-            // 收起
-            description.classList.add('collapsed');
-            button.setAttribute('data-expanded', 'false');
-            button.setAttribute('title', '查看测试描述');
-            if (icon) {
-                icon.className = 'fas fa-chevron-down';
-            }
-        } else {
-            // 展开
-            description.classList.remove('collapsed');
-            button.setAttribute('data-expanded', 'true');
-            button.setAttribute('title', '隐藏测试描述');
-            if (icon) {
-                icon.className = 'fas fa-chevron-up';
-            }
-        }
-    }
-
-    // 切换完整描述的展开/收起状态（用于长文本的展开功能）
-    toggleFullDescription(descriptionId, expand) {
-        const previewElement = document.getElementById(`preview_desc_${descriptionId}`);
-        const fullElement = document.getElementById(`full_desc_${descriptionId}`);
-        
-        if (expand) {
-            previewElement.style.display = 'none';
-            fullElement.style.display = 'block';
-        } else {
-            previewElement.style.display = 'block';
-            fullElement.style.display = 'none';
-        }
-    }
-
-    // 切换feature详情的显示/隐藏
-    toggleFeatureDetails(featureToggleId) {
-        const container = document.getElementById(featureToggleId);
-        const button = document.querySelector(`button[onclick*="${featureToggleId}"]`);
-        const icon = button?.querySelector('i');
-        
-        if (!container || !button) return;
-        
-        const isExpanded = button.getAttribute('data-expanded') === 'true';
-        
-        if (isExpanded) {
-            // 收起
-            container.classList.add('collapsed');
-            container.classList.remove('expanded');
-            button.setAttribute('data-expanded', 'false');
-            button.setAttribute('title', '查看测试详情');
-            if (icon) {
-                icon.className = 'fas fa-chevron-down';
-            }
-        } else {
-            // 展开
-            container.classList.remove('collapsed');
-            container.classList.add('expanded');
-            button.setAttribute('data-expanded', 'true');
-            button.setAttribute('title', '隐藏测试详情');
-            if (icon) {
-                icon.className = 'fas fa-chevron-up';
-            }
-        }
-    }
-
-    // 获取test_level的原始名称
-    getOriginalTestLevelName(testLevel) {
-        const nameMap = {
-            'ci_night': 'CI Night',
-            'weekly_regression': 'Weekly Regression', 
-            'full_regression': 'Full Regression',
-            'regression': 'Regression'
-        };
-        return nameMap[testLevel] || testLevel.replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase());
-    }
-
-    // 获取test_level的图标
-    getTestLevelIcon(testLevel) {
-        const iconMap = {
-            'ci_night': 'fa-moon',
-            'weekly_regression': 'fa-calendar-week',
-            'full_regression': 'fa-sync-alt', 
-            'regression': 'fa-sync-alt'
-        };
-        return iconMap[testLevel] || 'fa-play';
-    }
-
-    // 获取功能的可用测试级别
-    getAvailableTestLevelsForFeature(parentFeature) {
-        const availableTestLevels = new Set();
-        
-        // 检查父功能本身的test_level
-        if (parentFeature.tests) {
-            Object.keys(parentFeature.tests).forEach(testLevel => {
-                const testData = parentFeature.tests[testLevel];
-                if (testData && !testData.isEmpty) {
-                    availableTestLevels.add(testLevel);
+            this.palette = new UI.CommandPalette({
+                getModel: () => this.model,
+                showMuted: () => this.showMutedTags,
+                getRuleMode: () => this.composer.getRuleMode(),
+                onPick: (tagDisplay, mode) => {
+                    if (mode === 'exclude') this._addRule('excludes', tagDisplay);
+                    else if (mode === 'ci') this._addRule('includes', `ci_nightAND${tagDisplay}`);
+                    else if (mode === 'reg') this._addRule('includes', `regressionAND${tagDisplay}`);
+                    else this._addRule('includes', tagDisplay);
                 }
             });
         }
-        
-        // 检查所有子功能的test_level
-        if (parentFeature.subFeatures) {
-            parentFeature.subFeatures.forEach(subFeature => {
-                if (subFeature.tests) {
-                    Object.keys(subFeature.tests).forEach(testLevel => {
-                        const testData = subFeature.tests[testLevel];
-                        if (testData && !testData.isEmpty) {
-                            availableTestLevels.add(testLevel);
-                        }
-                    });
-                }
-            });
-        }
-        
-        return Array.from(availableTestLevels);
-    }
 
-    // 新增：获取整个feature group的可用测试类型
-    getAvailableTestLevelsForGroup(group) {
-        const availableTestLevels = new Set();
-        
-        // 遍历组内所有features（包括子features）
-        group.features.forEach(feature => {
-            // 检查主feature的测试类型
-            if (feature.tests) {
-                Object.keys(feature.tests).forEach(testLevel => {
-                    const testData = feature.tests[testLevel];
-                    if (testData && !testData.isEmpty) {
-                        availableTestLevels.add(testLevel);
-                    }
-                });
-            }
-            
-            // 检查子features的测试类型
-            if (feature.subFeatures) {
-                feature.subFeatures.forEach(subFeature => {
-                    if (subFeature.tests) {
-                        Object.keys(subFeature.tests).forEach(testLevel => {
-                            const testData = subFeature.tests[testLevel];
-                            if (testData && !testData.isEmpty) {
-                                availableTestLevels.add(testLevel);
-                            }
-                        });
-                    }
-                });
-            }
-        });
-        
-        return Array.from(availableTestLevels);
-    }
-
-    // 生成group级别的批量选择选项
-    generateGroupBatchSelectOptions(group, availableTestLevels) {
-        let html = '';
-        
-        // 为每个可用的test_level添加选项
-        availableTestLevels.forEach(testLevel => {
-            const originalName = this.getOriginalTestLevelName(testLevel);
-            const icon = this.getTestLevelIcon(testLevel);
-            
-            html += `
-                <div class="batch-option" data-action="select-level" data-group-id="${group.id}" data-test-level="${testLevel}">
-                    <i class="fas ${icon}"></i>
-                    <span>Select All ${originalName}</span>
-                </div>
-            `;
-        });
-        
-        // 添加特殊选项
-        html += `
-            <div class="batch-option-divider"></div>
-            <div class="batch-option batch-option-special" data-action="select-all" data-group-id="${group.id}">
-                <i class="fas fa-check-double"></i>
-                <span>Select All Available</span>
-            </div>
-            <div class="batch-option batch-option-special" data-action="deselect-all" data-group-id="${group.id}">
-                <i class="fas fa-times-circle"></i>
-                <span>Deselect All</span>
-            </div>
-        `;
-        
-        return html;
-    }
-
-    // 生成批量选择选项
-    generateBatchSelectOptions(parentFeature, availableTestLevels) {
-        let html = '';
-        
-        // 为每个可用的test_level添加选项
-        availableTestLevels.forEach(testLevel => {
-            const originalName = this.getOriginalTestLevelName(testLevel);
-            const icon = this.getTestLevelIcon(testLevel);
-            
-            html += `
-                <div class="batch-option" data-action="select-level" data-parent-feature-id="${parentFeature.id}" data-test-level="${testLevel}">
-                    <i class="fas ${icon}"></i>
-                    <span>Select All ${originalName}</span>
-                </div>
-            `;
-        });
-        
-        // 添加全选所有可用和全部取消选项
-        html += `
-            <div class="batch-option-divider"></div>
-            <div class="batch-option batch-option-special" data-action="select-all" data-parent-feature-id="${parentFeature.id}">
-                <i class="fas fa-check-double"></i>
-                <span>Select All Available</span>
-            </div>
-            <div class="batch-option batch-option-special" data-action="deselect-all" data-parent-feature-id="${parentFeature.id}">
-                <i class="fas fa-times-circle"></i>
-                <span>Deselect All</span>
-            </div>
-        `;
-        
-        return html;
-    }
-
-    // 处理批量选择操作
-    handleBatchSelection(action, parentFeatureId, testLevel = null) {
-        const parentFeature = this.findFeature(parentFeatureId);
-        if (!parentFeature || !parentFeature.subFeatures) {
-            this.showNotification('未找到对应的feature group', 'error');
-            return;
-        }
-
-        let selectedCount = 0;
-        let operationName = '';
-
-        switch (action) {
-            case 'select-level':
-                // 全选指定的测试级别
-                operationName = `全选 ${this.getOriginalTestLevelName(testLevel)}`;
-                
-                // 为所有子功能选择指定的test_level
-                parentFeature.subFeatures.forEach(subFeature => {
-                    if (subFeature.tests && subFeature.tests[testLevel] && !subFeature.tests[testLevel].isEmpty) {
-                        this.selectTestForFeature(subFeature.id, testLevel);
-                        selectedCount++;
-                    }
-                });
-                break;
-
-            case 'select-all':
-                // 全选所有可用的测试
-                operationName = '全选所有可用';
-                
-                parentFeature.subFeatures.forEach(subFeature => {
-                    // 为每个子功能选择第一个可用的test_level
-                    if (subFeature.tests) {
-                        for (const [levelName, testData] of Object.entries(subFeature.tests)) {
-                            if (testData && !testData.isEmpty) {
-                                this.selectTestForFeature(subFeature.id, levelName);
-                                selectedCount++;
-                                break; // 只选择第一个可用的
-                            }
-                        }
-                    }
-                });
-                break;
-
-            case 'deselect-all':
-                // 取消所有选择
-                operationName = '全部取消选择';
-                
-                parentFeature.subFeatures.forEach(subFeature => {
-                    this.deselectTestForFeature(subFeature.id);
-                    selectedCount++;
-                });
-                break;
-        }
-
-        // 关闭下拉菜单
-        this.closeBatchSelectDropdown(parentFeatureId);
-
-        // 更新显示
-        this.updateDisplay();
-
-        // 显示通知
-        const featureName = parentFeature.name;
-        const message = `${operationName}：${featureName} (${selectedCount}项)`;
-        this.showNotification(message, 'success');
-    }
-
-    // 处理group级别的批量选择操作
-    handleGroupBatchSelection(action, groupId, testLevel = null) {
-        // 找到对应的group
-        const dataToUse = this.filteredData || this.currentData;
-        const group = dataToUse?.featureGroups?.find(g => g.id === groupId);
-        
-        if (!group) {
-            this.showNotification('未找到对应的feature group', 'error');
-            return;
-        }
-
-        let selectedCount = 0;
-        let operationName = '';
-
-        // 获取group内所有features（包括子features）
-        const allFeatures = [];
-        group.features.forEach(feature => {
-            allFeatures.push(feature);
-            if (feature.subFeatures) {
-                allFeatures.push(...feature.subFeatures);
-            }
-        });
-
-        switch (action) {
-            case 'select-level':
-                // 全选指定的测试级别
-                operationName = `全选 ${this.getOriginalTestLevelName(testLevel)}`;
-                
-                allFeatures.forEach(feature => {
-                    if (feature.tests && feature.tests[testLevel] && !feature.tests[testLevel].isEmpty) {
-                        this.selectTestForFeature(feature.id, testLevel);
-                        selectedCount++;
-                    }
-                });
-                break;
-
-            case 'select-all':
-                // 全选所有可用的测试
-                operationName = '全选所有可用';
-                
-                allFeatures.forEach(feature => {
-                    // 为每个feature选择第一个可用的test_level
-                    if (feature.tests) {
-                        for (const [levelName, testData] of Object.entries(feature.tests)) {
-                            if (testData && !testData.isEmpty) {
-                                this.selectTestForFeature(feature.id, levelName);
-                                selectedCount++;
-                                break; // 只选择第一个可用的
-                            }
-                        }
-                    }
-                });
-                break;
-
-            case 'deselect-all':
-                // 取消所有选择
-                operationName = '全部取消选择';
-                
-                allFeatures.forEach(feature => {
-                    this.deselectTestForFeature(feature.id);
-                    selectedCount++;
-                });
-                break;
-        }
-
-        // 关闭下拉菜单
-        this.closeGroupBatchSelectDropdown(groupId);
-
-        // 更新显示
-        this.updateDisplay();
-
-        // 显示通知
-        const groupName = group.name;
-        const message = `${operationName}：${groupName} (${selectedCount}项)`;
-        this.showNotification(message, 'success');
-    }
-
-    // 关闭group批量选择下拉菜单
-    closeGroupBatchSelectDropdown(groupId) {
-        const dropdown = document.getElementById(`group_dropdown_${groupId}`);
-        if (dropdown) {
-            dropdown.classList.remove('show');
-        }
-        
-        const button = document.querySelector(`button[data-group-id="${groupId}"]`);
-        if (button) {
-            button.classList.remove('active');
-        }
-    }
-
-    // 切换group批量选择下拉菜单
-    toggleGroupBatchSelectDropdown(groupId) {
-        const dropdown = document.getElementById(`group_dropdown_${groupId}`);
-        const button = document.querySelector(`button[data-group-id="${groupId}"]`);
-        
-        if (!dropdown || !button) return;
-        
-        const isCurrentlyOpen = dropdown.classList.contains('show');
-        
-        // 先关闭所有下拉菜单
-        document.querySelectorAll('.batch-select-dropdown.show').forEach(dropdown => {
-            dropdown.classList.remove('show');
-        });
-        document.querySelectorAll('.batch-select-btn.active').forEach(btn => {
-            btn.classList.remove('active');
-        });
-        
-        // 如果当前菜单之前是关闭的，则打开它
-        if (!isCurrentlyOpen) {
-            dropdown.classList.add('show');
-            button.classList.add('active');
-        }
-        // 如果当前菜单之前是打开的，保持关闭状态（上面的代码已经关闭了）
-    }
-
-    // 为指定功能选择测试级别
-    selectTestForFeature(featureId, testLevel) {
-        // 先清除该功能的现有选择
-        this.selectedTests = this.selectedTests.filter(test => test.featureId !== featureId);
-        
-        // 添加新选择
-        const feature = this.findFeature(featureId);
-        if (feature && feature.tests && feature.tests[testLevel] && !feature.tests[testLevel].isEmpty) {
-            const testData = feature.tests[testLevel];
-            this.selectedTests.push({
-                featureId, 
-                featureName: feature.name, 
-                testType: testLevel, 
-                time: testData.time || 0,
-                groupName: this.findGroupByFeature(featureId)?.name || 'Unknown'
-            });
-            
-            // 更新radio button状态
-            const radio = document.querySelector(`input[data-feature-id="${featureId}"][value="${testLevel}"]`);
-            if (radio) {
-                radio.checked = true;
-            }
-        }
-    }
-
-    // 取消指定功能的测试选择
-    deselectTestForFeature(featureId) {
-        // 从选择列表中移除
-        this.selectedTests = this.selectedTests.filter(test => test.featureId !== featureId);
-        
-        // 清除radio button状态
-        const radioButtons = document.querySelectorAll(`input[name="test_${featureId}"]`);
-        radioButtons.forEach(radio => radio.checked = false);
-    }
-
-    // 关闭批量选择下拉菜单
-    closeBatchSelectDropdown(parentFeatureId) {
-        // 关闭指定的下拉菜单
-        const dropdown = document.getElementById(`dropdown_${parentFeatureId}`);
-        if (dropdown) {
-            dropdown.classList.remove('show');
-        }
-        
-        // 移除对应按钮的激活状态
-        const button = document.querySelector(`button[data-parent-feature-id="${parentFeatureId}"]`);
-        if (button) {
-            button.classList.remove('active');
-        }
-    }
-
-    // 切换批量选择下拉菜单
-    toggleBatchSelectDropdown(parentFeatureId) {
-        const dropdown = document.getElementById(`dropdown_${parentFeatureId}`);
-        const button = document.querySelector(`button[data-parent-feature-id="${parentFeatureId}"]`);
-        
-        if (!dropdown || !button) return;
-        
-        const isCurrentlyOpen = dropdown.classList.contains('show');
-        
-        // 先关闭所有下拉菜单
-        document.querySelectorAll('.batch-select-dropdown.show').forEach(dropdown => {
-            dropdown.classList.remove('show');
-        });
-        document.querySelectorAll('.batch-select-btn.active').forEach(btn => {
-            btn.classList.remove('active');
-        });
-        
-        // 如果当前菜单之前是关闭的，则打开它
-        if (!isCurrentlyOpen) {
-            dropdown.classList.add('show');
-            button.classList.add('active');
-        }
-        // 如果当前菜单之前是打开的，保持关闭状态（上面的代码已经关闭了）
-    }
-
-    // 关闭所有批量选择下拉菜单
-    closeAllBatchSelectDropdowns() {
-        document.querySelectorAll('.batch-select-dropdown.show').forEach(dropdown => {
-            dropdown.classList.remove('show');
-        });
-        document.querySelectorAll('.batch-select-btn.active').forEach(btn => {
-            btn.classList.remove('active');
-        });
-    }
-
-    // 截断文本并添加省略号
-    truncateText(text, maxLength) {
-        if (!text || text.length <= maxLength) {
-            return text || '';
-        }
-        return text.substring(0, maxLength) + '...';
-    }
-
-
-
-
-
-    // 搜索功能实现
-    handleSearch(searchTerm) {
-        this.searchTerm = searchTerm.trim().toLowerCase();
-        
-        // 显示/隐藏清除按钮
-        const clearBtn = document.getElementById('clearSearch');
-        if (clearBtn) {
-            clearBtn.style.display = this.searchTerm ? 'block' : 'none';
-        }
-        
-        if (!this.searchTerm) {
-            // 清空搜索，显示所有数据
-            this.filteredData = null;
-            this.renderFeatureGroups();
-            this.updateSearchInfo(0, 0);
-            return;
-        }
-        
-        // 执行搜索过滤
-        this.filteredData = this.filterData(this.searchTerm);
-        this.renderFeatureGroups();
-        
-        // 计算搜索结果统计
-        const { totalGroups, totalFeatures } = this.calculateSearchResults();
-        this.updateSearchInfo(totalGroups, totalFeatures);
-        
-        // 自动展开所有匹配的组
-        this.expandSearchResults();
-    }
-
-    filterData(searchTerm) {
-        if (!this.currentData || !searchTerm) return null;
-        
-        const filteredGroups = [];
-        
-        this.currentData.featureGroups.forEach(group => {
-            const groupMatches = this.matchesSearchTerm(group.name, searchTerm) || 
-                                 this.matchesSearchTerm(group.description, searchTerm);
-            
-            const filteredFeatures = [];
-            
-            group.features.forEach(feature => {
-                const featureMatches = groupMatches || 
-                                     this.matchesSearchTerm(feature.name, searchTerm) ||
-                                     this.matchesSearchTerm(feature.owner, searchTerm) ||
-                                     this.matchesSearchTerm(feature.suiteName, searchTerm) ||
-                                     this.matchesSearchTerm(feature.remark, searchTerm) ||
-                                     this.searchInTestDescriptions(feature, searchTerm);
-                
-                // 检查子功能
-                let filteredSubFeatures = [];
-                if (feature.subFeatures) {
-                    feature.subFeatures.forEach(subFeature => {
-                        const subFeatureMatches = featureMatches ||
-                                                this.matchesSearchTerm(subFeature.name, searchTerm) ||
-                                                this.matchesSearchTerm(subFeature.owner, searchTerm) ||
-                                                this.matchesSearchTerm(subFeature.suiteName, searchTerm) ||
-                                                this.matchesSearchTerm(subFeature.remark, searchTerm) ||
-                                                this.searchInTestDescriptions(subFeature, searchTerm);
-                        
-                        if (subFeatureMatches) {
-                            filteredSubFeatures.push({
-                                ...subFeature,
-                                _highlighted: true
-                            });
-                        }
-                    });
-                }
-                
-                if (featureMatches || filteredSubFeatures.length > 0) {
-                    filteredFeatures.push({
-                        ...feature,
-                        subFeatures: filteredSubFeatures.length > 0 ? filteredSubFeatures : feature.subFeatures,
-                        _highlighted: featureMatches
-                    });
-                }
-            });
-            
-            if (groupMatches || filteredFeatures.length > 0) {
-                filteredGroups.push({
-                    ...group,
-                    features: filteredFeatures,
-                    _highlighted: groupMatches
-                });
-            }
-        });
-        
-        return {
-            ...this.currentData,
-            featureGroups: filteredGroups,
-            testLevels: this.currentData.testLevels || []
-        };
-    }
-
-    matchesSearchTerm(text, searchTerm) {
-        if (!text || !searchTerm) return false;
-        return text.toLowerCase().includes(searchTerm.toLowerCase());
-    }
-
-    highlightSearchTerm(text) {
-        if (!text || !this.searchTerm) return text;
-        
-        const regex = new RegExp(`(${this.searchTerm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi');
-        return text.replace(regex, '<mark class="search-highlight">$1</mark>');
-    }
-
-    searchInTestDescriptions(feature, searchTerm) {
-        if (!feature.tests) return false;
-        
-        for (const testLevel in feature.tests) {
-            const testData = feature.tests[testLevel];
-            if (testData.description && this.matchesSearchTerm(testData.description, searchTerm)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    calculateSearchResults() {
-        if (!this.filteredData) return { totalGroups: 0, totalFeatures: 0 };
-        
-        const totalGroups = this.filteredData.featureGroups.length;
-        let totalFeatures = 0;
-        
-        this.filteredData.featureGroups.forEach(group => {
-            totalFeatures += group.features.length;
-            group.features.forEach(feature => {
-                if (feature.subFeatures) {
-                    totalFeatures += feature.subFeatures.length;
-                }
-            });
-        });
-        
-        return { totalGroups, totalFeatures };
-    }
-
-    updateSearchInfo(totalGroups, totalFeatures) {
-        const searchInfo = document.getElementById('searchInfo');
-        const searchResults = document.getElementById('searchResults');
-        
-        if (!searchInfo || !searchResults) return;
-        
-        if (this.searchTerm && (totalGroups > 0 || totalFeatures > 0)) {
-            searchResults.textContent = `找到 ${totalGroups} 个feature group，${totalFeatures} 个feature tag`;
-            searchInfo.style.display = 'block';
-        } else if (this.searchTerm) {
-            searchResults.textContent = '未找到匹配的feature tag';
-            searchInfo.style.display = 'block';
-        } else {
-            searchInfo.style.display = 'none';
-        }
-    }
-
-    expandSearchResults() {
-        if (!this.filteredData) return;
-        
-        // 自动展开所有匹配的功能组和子功能组
-        this.filteredData.featureGroups.forEach(group => {
-            this.expandedGroups.add(group.id);
-            
-            group.features.forEach(feature => {
-                if (feature.subFeatures && feature.subFeatures.length > 0) {
-                    this.expandedSubGroups.add(feature.id);
-                }
-            });
-        });
-    }
-
-    clearSearch() {
-        const searchInput = document.getElementById('featureSearch');
-        const clearBtn = document.getElementById('clearSearch');
-        
-        if (searchInput) {
-            searchInput.value = '';
-        }
-        
-        if (clearBtn) {
-            clearBtn.style.display = 'none';
-        }
-        
-        this.searchTerm = '';
-        this.filteredData = null;
-        this.renderFeatureGroups();
-        this.updateSearchInfo(0, 0);
-        
-        this.showNotification('已清除搜索条件', 'info');
-    }
-
-    // 配置搜索功能
-    handleConfigSearch(searchTerm) {
-        this.configSearchTerm = searchTerm.toLowerCase();
-        this.filterConfigs();
-        this.updateConfigHistoryDisplay();
-        this.updateConfigSearchInfo();
-    }
-
-    filterConfigs() {
-        if (!this.configSearchTerm) {
-            this.filteredConfigs = this.savedConfigs;
-            return;
-        }
-
-        this.filteredConfigs = this.savedConfigs.filter(config => {
-            // 搜索配置名称
-            const nameMatch = config.name.toLowerCase().includes(this.configSearchTerm);
-            
-            // 搜索配置描述
-            const descMatch = config.description && config.description.toLowerCase().includes(this.configSearchTerm);
-            
-            // 搜索配置中的功能标签
-            const tagMatch = config.tests.some(test => 
-                test.featureName.toLowerCase().includes(this.configSearchTerm) ||
-                test.testType.toLowerCase().includes(this.configSearchTerm) ||
-                test.groupName.toLowerCase().includes(this.configSearchTerm)
-            );
-            
-            return nameMatch || descMatch || tagMatch;
-        });
-    }
-
-    updateConfigSearchInfo() {
-        const searchInfo = document.getElementById('configSearchInfo');
-        const searchResults = document.getElementById('configSearchResults');
-        
-        if (!searchInfo || !searchResults) return;
-        
-        if (this.configSearchTerm) {
-            const totalConfigs = this.savedConfigs.length;
-            const filteredCount = this.filteredConfigs.length;
-            
-            searchInfo.style.display = 'block';
-            searchResults.innerHTML = `找到 ${filteredCount} / ${totalConfigs} 个配置`;
-            
-            if (filteredCount === 0) {
-                searchResults.innerHTML += ' - 尝试其他搜索词';
-            }
-        } else {
-            searchInfo.style.display = 'none';
-        }
-    }
-
-    clearConfigSearch() {
-        this.configSearchTerm = '';
-        this.filteredConfigs = this.savedConfigs;
-        
-        // 清空搜索框
-        const searchInput = document.getElementById('configSearch');
-        if (searchInput) {
-            searchInput.value = '';
-        }
-        
-        // 隐藏清空按钮
-        const clearBtn = document.getElementById('clearConfigSearch');
-        if (clearBtn) {
-            clearBtn.style.display = 'none';
-        }
-        
-        // 隐藏搜索信息
-        const searchInfo = document.getElementById('configSearchInfo');
-        if (searchInfo) {
-            searchInfo.style.display = 'none';
-        }
-        
-        // 重新显示所有配置
-        this.updateConfigHistoryDisplay();
-        this.showNotification('已清空配置搜索', 'info');
-    }
-
-    // 配置模态框搜索功能
-    handleConfigModalSearch(searchTerm) {
-        this.configModalSearchTerm = searchTerm.toLowerCase();
-        this.filterConfigsForModal();
-        this.updateConfigManagementList();
-        this.updateConfigModalSearchInfo();
-    }
-
-    filterConfigsForModal() {
-        if (!this.configModalSearchTerm) {
-            this.filteredConfigsForModal = this.savedConfigs;
-            return;
-        }
-
-        this.filteredConfigsForModal = this.savedConfigs.filter(config => {
-            // 搜索配置名称
-            const nameMatch = config.name.toLowerCase().includes(this.configModalSearchTerm);
-            
-            // 搜索配置描述
-            const descMatch = config.description && config.description.toLowerCase().includes(this.configModalSearchTerm);
-            
-            // 搜索配置中的功能标签
-            const tagMatch = config.tests.some(test => 
-                test.featureName.toLowerCase().includes(this.configModalSearchTerm) ||
-                test.testType.toLowerCase().includes(this.configModalSearchTerm) ||
-                test.groupName.toLowerCase().includes(this.configModalSearchTerm)
-            );
-            
-            return nameMatch || descMatch || tagMatch;
-        });
-    }
-
-    updateConfigModalSearchInfo() {
-        const searchInfo = document.getElementById('configModalSearchInfo');
-        const searchResults = document.getElementById('configModalSearchResults');
-        
-        if (!searchInfo || !searchResults) return;
-        
-        if (this.configModalSearchTerm) {
-            const totalConfigs = this.savedConfigs.length;
-            const filteredCount = this.filteredConfigsForModal.length;
-            
-            searchInfo.style.display = 'block';
-            searchResults.innerHTML = `找到 ${filteredCount} / ${totalConfigs} 个配置`;
-            
-            if (filteredCount === 0) {
-                searchResults.innerHTML += ' - 尝试其他搜索词';
-            }
-        } else {
-            searchInfo.style.display = 'none';
-        }
-    }
-
-    clearConfigModalSearch() {
-        this.configModalSearchTerm = '';
-        this.filteredConfigsForModal = this.savedConfigs;
-        
-        // 清空搜索框
-        const searchInput = document.getElementById('configModalSearch');
-        if (searchInput) {
-            searchInput.value = '';
-        }
-        
-        // 隐藏清空按钮
-        const clearBtn = document.getElementById('clearConfigModalSearch');
-        if (clearBtn) {
-            clearBtn.style.display = 'none';
-        }
-        
-        // 隐藏搜索信息
-        const searchInfo = document.getElementById('configModalSearchInfo');
-        if (searchInfo) {
-            searchInfo.style.display = 'none';
-        }
-        
-        // 重新显示所有配置
-        this.updateConfigManagementList();
-        this.showNotification('已清空配置搜索', 'info');
-    }
-
-    bindEventListeners() {
-        // 主要点击事件处理器
-        document.addEventListener('click', (e) => {
-            // 批量选择按钮点击 - 优先处理，防止冒泡
-            if (e.target.closest('.batch-select-btn')) {
-                e.stopPropagation();
-                e.preventDefault();
-                const button = e.target.closest('.batch-select-btn');
-                
-                // 区分是group级别还是feature级别的批量选择
-                if (button.classList.contains('group-batch-select')) {
-                    // Group级别的批量选择
-                    const groupId = button.dataset.groupId;
-                    this.toggleGroupBatchSelectDropdown(groupId);
-                } else {
-                    // Feature级别的批量选择
-                    const parentFeatureId = button.dataset.parentFeatureId;
-                    this.toggleBatchSelectDropdown(parentFeatureId);
-                }
-                return; // 早期返回，防止执行后续逻辑
-            }
-            
-            // 批量选择选项点击
-            if (e.target.closest('.batch-option')) {
-                e.stopPropagation();
-                e.preventDefault();
-                const option = e.target.closest('.batch-option');
-                const action = option.dataset.action;
-                const testLevel = option.dataset.testLevel;
-                
-                // 区分是group级别还是feature级别的批量选择
-                if (option.dataset.groupId) {
-                    // Group级别的批量选择
-                    const groupId = option.dataset.groupId;
-                    this.handleGroupBatchSelection(action, groupId, testLevel);
-                } else {
-                    // Feature级别的批量选择
-                    const parentFeatureId = option.dataset.parentFeatureId;
-                    this.handleBatchSelection(action, parentFeatureId, testLevel);
-                }
-                return; // 早期返回，防止执行后续逻辑
-            }
-            
-            // 组折叠/展开 - 确保不与批量选择按钮冲突
-            if (e.target.closest('.group-header')) {
-                // 检查点击的是否是批量选择相关的元素
-                if (e.target.closest('.batch-select-container') || 
-                    e.target.closest('.batch-select-btn') || 
-                    e.target.closest('.batch-select-dropdown')) {
-                    // 如果点击的是批量选择相关元素，不触发group toggle
-                    return;
-                }
-                
-                const groupId = e.target.closest('.group-header').dataset.groupId;
-                this.toggleGroup(groupId);
-                return; // 早期返回，防止执行后续逻辑
-            }
-            
-            // 标签选择 - 使用click事件支持取消功能
-            if (e.target.type === 'radio' && e.target.name.startsWith('test_')) {
-                this.handleTestSelection(e.target);
-                return; // 早期返回，防止执行后续逻辑
-            }
-            
-            // 点击其他地方关闭下拉菜单
-            this.closeAllBatchSelectDropdowns();
-        });
-
-        // 批量选择容器鼠标离开事件 - 使用事件委托
-        document.addEventListener('mouseleave', (e) => {
-            // 检查是否离开了批量选择容器
-            if (e.target.classList && e.target.classList.contains('batch-select-container')) {
-                // 使用setTimeout来延迟关闭，避免鼠标快速移动时误关闭
-                setTimeout(() => {
-                    // 检查鼠标是否真的离开了整个容器区域
-                    if (!e.target.matches(':hover')) {
-                        // 检查容器内是否有激活的下拉菜单
-                        const activeDropdown = e.target.querySelector('.batch-select-dropdown.show');
-                        if (activeDropdown) {
-                            this.closeAllBatchSelectDropdowns();
-                        }
-                    }
-                }, 200); // 200ms延迟，给用户足够时间移动到下拉菜单
-            }
-        }, true); // 使用capture阶段确保能捕获到事件
-
-        // 按钮事件 - 检查元素是否存在
-        const generateBtn = document.getElementById('generateBtn');
-        if (generateBtn) generateBtn.addEventListener('click', () => this.generateCommand());
-        
-        const copyBtn = document.getElementById('copyBtn');
-        if (copyBtn) copyBtn.addEventListener('click', () => this.copyCommand());
-        
-        const clearAllBtn = document.getElementById('clearAllBtn');
-        if (clearAllBtn) clearAllBtn.addEventListener('click', () => this.clearAllSelections());
-        
-        const expandAll = document.getElementById('expandAll');
-        if (expandAll) expandAll.addEventListener('click', () => this.toggleAllGroups());
-        
-        // 配置历史按钮 - 检查元素是否存在
-        const saveConfigBtn = document.getElementById('saveConfigBtn');
-        if (saveConfigBtn) saveConfigBtn.addEventListener('click', () => this.showSaveConfigModal());
-        
-        const manageConfigBtn = document.getElementById('manageConfigBtn');
-        if (manageConfigBtn) manageConfigBtn.addEventListener('click', () => this.showManageConfigModal());
-        
-        const parseExcel = document.getElementById('parseExcel');
-        if (parseExcel) parseExcel.addEventListener('click', () => this.parseExcelFile());
-        
-        const showCurrentData = document.getElementById('showCurrentData');
-        if (showCurrentData) showCurrentData.addEventListener('click', () => this.showCurrentDataDetails());
-        
-        const clearCurrentData = document.getElementById('clearCurrentData');
-        if (clearCurrentData) clearCurrentData.addEventListener('click', () => this.confirmClearCurrentData());
-        
-        const resetToDefault = document.getElementById('resetToDefault');
-        if (resetToDefault) resetToDefault.addEventListener('click', () => this.resetToDefaultData());
-        
-        const settingsToggle = document.getElementById('settingsToggle');
-        if (settingsToggle) settingsToggle.addEventListener('click', (e) => {
-            e.stopPropagation();
-            this.toggleSettings();
-        });
-
-        // 全局点击事件处理器 - 点击设置面板外部时关闭面板
-        document.addEventListener('click', (e) => {
-            const settingsPanel = document.getElementById('settingsPanel');
-            if (settingsPanel && settingsPanel.classList.contains('active')) {
-                // 如果点击的不是设置面板或其子元素，则关闭面板
-                if (!settingsPanel.contains(e.target)) {
-                    settingsPanel.classList.remove('active');
-                    this.removeSettingsMouseLeaveHandler();
-                }
-            }
-        });
-
-        // 防止设置面板内部点击关闭面板
-        const settingsPanel = document.getElementById('settingsPanel');
-        if (settingsPanel) {
-            settingsPanel.addEventListener('click', (e) => {
-                e.stopPropagation();
-            });
-        }
-        
-        // 防止设置容器内部点击关闭面板
-        const settingsContainer = document.querySelector('.settings-container');
-        if (settingsContainer) {
-            settingsContainer.addEventListener('click', (e) => {
-                e.stopPropagation();
-            });
-        }
-
-        // 测试按钮
-        document.getElementById('testRealData')?.addEventListener('click', () => this.testWithRealData());
-        document.getElementById('testRender')?.addEventListener('click', () => this.testRenderFunction());
-        document.getElementById('testExcelParsing')?.addEventListener('click', () => this.testExcelParsing());
-        document.getElementById('testDebugBtn')?.addEventListener('click', () => this.testDebugFunctions());
-        document.getElementById('testMultiLevel')?.addEventListener('click', () => this.testMultiLevelFeatures());
-        document.getElementById('testSubFeatures')?.addEventListener('click', () => this.testSubFeatureGroups());
-
-        // 搜索功能
-        const searchInput = document.getElementById('featureSearch');
-        const clearSearchBtn = document.getElementById('clearSearch');
-        
-        if (searchInput) {
-            searchInput.addEventListener('input', (e) => this.handleSearch(e.target.value));
-            searchInput.addEventListener('keydown', (e) => {
-                if (e.key === 'Escape') {
-                    this.clearSearch();
-                }
-            });
-        }
-        
-        if (clearSearchBtn) {
-            clearSearchBtn.addEventListener('click', () => this.clearSearch());
-        }
-
-        // 配置搜索功能
-        const configSearchInput = document.getElementById('configSearch');
-        const clearConfigSearchBtn = document.getElementById('clearConfigSearch');
-        
-        if (configSearchInput) {
-            configSearchInput.addEventListener('input', (e) => this.handleConfigSearch(e.target.value));
-            configSearchInput.addEventListener('keydown', (e) => {
-                if (e.key === 'Escape') {
-                    this.clearConfigSearch();
-                }
-            });
-        }
-        
-        if (clearConfigSearchBtn) {
-            clearConfigSearchBtn.addEventListener('click', () => this.clearConfigSearch());
-        }
-
-        // 配置模态框搜索功能
-        const configModalSearchInput = document.getElementById('configModalSearch');
-        const clearConfigModalSearchBtn = document.getElementById('clearConfigModalSearch');
-        
-        if (configModalSearchInput) {
-            configModalSearchInput.addEventListener('input', (e) => this.handleConfigModalSearch(e.target.value));
-            configModalSearchInput.addEventListener('keydown', (e) => {
-                if (e.key === 'Escape') {
-                    this.clearConfigModalSearch();
-                }
-            });
-        }
-        
-        if (clearConfigModalSearchBtn) {
-            clearConfigModalSearchBtn.addEventListener('click', () => this.clearConfigModalSearch());
-        }
-
-
-    }
-
-    toggleGroup(groupId) {
-        const isCurrentlyExpanded = this.expandedGroups.has(groupId);
-        
-        if (isCurrentlyExpanded) {
-            // 如果当前group已展开，则关闭它
-            this.expandedGroups.delete(groupId);
-        } else {
-            // 如果处于"展开全部"模式，点击任何group会恢复手风琴模式
-            if (this.isExpandAllMode) {
-                this.expandedGroups.clear(); // 关闭所有group
-                this.expandedGroups.add(groupId); // 展开当前group
-                this.isExpandAllMode = false; // 退出"展开全部"模式
-                this.showNotification('已恢复手风琴模式', 'info');
-            } else {
-                // 正常的手风琴模式：先关闭所有其他group，然后展开当前group
-                this.expandedGroups.clear(); // 关闭所有group
-                this.expandedGroups.add(groupId); // 展开当前group
-            }
-        }
-        
-        this.renderFeatureGroups();
-        this.updateExpandAllButton();
-    }
-
-    toggleSubGroup(featureId) {
-        if (this.expandedSubGroups.has(featureId)) {
-            this.expandedSubGroups.delete(featureId);
-        } else {
-            this.expandedSubGroups.add(featureId);
-        }
-        
-        // 更新按钮状态
-        const button = document.querySelector(`button[onclick*="toggleSubGroup('${featureId}')"]`);
-        const icon = button?.querySelector('i');
-        const subFeaturesList = document.querySelector(`.sub-features-list[data-feature-id="${featureId}"]`);
-        
-        const isExpanded = this.expandedSubGroups.has(featureId);
-        
-        if (button) {
-            button.setAttribute('data-expanded', isExpanded);
-            button.setAttribute('title', isExpanded ? '收起子功能' : '展开子功能');
-        }
-        
-        if (icon) {
-            if (isExpanded) {
-                icon.style.transform = 'rotate(180deg)';
-            } else {
-                icon.style.transform = 'rotate(0deg)';
-            }
-        }
-        
-        if (subFeaturesList) {
-            if (isExpanded) {
-                subFeaturesList.classList.add('expanded');
-                subFeaturesList.classList.remove('collapsed');
-            } else {
-                subFeaturesList.classList.remove('expanded');
-                subFeaturesList.classList.add('collapsed');
-            }
-        }
-        
-        this.renderFeatureGroups();
-    }
-
-    toggleAllGroups() {
-        const dataToUse = this.filteredData || this.currentData;
-        if (!dataToUse?.featureGroups) return;
-        
-        const allGroupIds = dataToUse.featureGroups.map(group => group.id);
-        const hasAnyExpanded = allGroupIds.some(id => this.expandedGroups.has(id));
-
-        if (hasAnyExpanded) {
-            // 折叠全部（只要有任何一个展开就执行折叠）
-            this.expandedGroups.clear();
-            this.expandedSubGroups.clear();
-            this.isExpandAllMode = false; // 退出"展开全部"模式
-            this.showNotification('已折叠所有feature group', 'info');
-        } else {
-            // 全部展开（暂时打破手风琴效果，允许同时展开多个group）
-            allGroupIds.forEach(id => this.expandedGroups.add(id));
-            this.isExpandAllMode = true; // 进入"展开全部"模式
-            this.showNotification('已展开所有feature group（点击单个group将恢复手风琴模式）', 'success');
-        }
-        this.renderFeatureGroups();
-        this.updateExpandAllButton();
-    }
-
-    updateExpandAllButton() {
-        const expandBtn = document.getElementById('expandAll');
-        const dataToUse = this.filteredData || this.currentData;
-        if (!dataToUse?.featureGroups) return;
-        
-        const allGroupIds = dataToUse.featureGroups.map(group => group.id);
-        const hasAnyExpanded = allGroupIds.some(id => this.expandedGroups.has(id));
-        const isAllExpanded = allGroupIds.every(id => this.expandedGroups.has(id));
-        
-        if (hasAnyExpanded) {
-            expandBtn.innerHTML = '<i class="fas fa-compress-alt"></i> Collapse All';
-            expandBtn.classList.add('has-expanded');
-        } else {
-            expandBtn.innerHTML = '<i class="fas fa-expand-alt"></i> Expand All';
-            expandBtn.classList.remove('has-expanded');
-        }
-        
-        // 如果全部展开，添加特殊样式
-        if (isAllExpanded) {
-            expandBtn.classList.add('all-expanded');
-        } else {
-            expandBtn.classList.remove('all-expanded');
-        }
-    }
-
-    handleTestSelection(radioInput) {
-        const featureId = radioInput.dataset.featureId;
-        const testType = radioInput.value;
-        const time = parseInt(radioInput.dataset.time) || 0;
-
-        // 检查是否已经选择了这个功能的这个测试类型
-        const existingTest = this.selectedTests.find(test => 
-            test.featureId === featureId && test.testType === testType
-        );
-
-        // 移除该功能的所有选择
-        this.selectedTests = this.selectedTests.filter(test => test.featureId !== featureId);
-
-        // 如果之前没有选择这个测试类型，则添加新选择；如果已选择，则取消（不添加回去）
-        if (!existingTest) {
-            const feature = this.findFeature(featureId);
-            if (feature) {
-                this.selectedTests.push({
-                    featureId, 
-                    featureName: feature.name, 
-                    testType, 
-                    time,
-                    groupName: this.findGroupByFeature(featureId)?.name || 'Unknown'
-                });
-                // 保持radio button选中状态
-                radioInput.checked = true;
-            }
-        } else {
-            // 取消选择 - 清除所有同名radio button的选中状态
-            const radioButtons = document.querySelectorAll(`input[name="test_${featureId}"]`);
-            radioButtons.forEach(radio => radio.checked = false);
-            
-            this.showNotification(`已取消选择: ${existingTest.featureName} - ${this.getTestTypeDisplayName(existingTest.testType)}`, 'info');
-        }
-
-        this.updateDisplay();
-    }
-
-    findFeature(featureId) {
-        for (const group of this.currentData.featureGroups) {
-            for (const feature of group.features) {
-                if (feature.id === featureId) return feature;
-                if (feature.subFeatures) {
-                    for (const subFeature of feature.subFeatures) {
-                        if (subFeature.id === featureId) return subFeature;
-                    }
-                }
-            }
-        }
-        return null;
-    }
-
-    findGroupByFeature(featureId) {
-        for (const group of this.currentData.featureGroups) {
-            for (const feature of group.features) {
-                if (feature.id === featureId) return group;
-                if (feature.subFeatures?.some(sf => sf.id === featureId)) return group;
-            }
-        }
-        return null;
-    }
-
-    // 查找子功能的父功能
-    findParentFeature(subFeatureId) {
-        if (!this.currentData || !this.currentData.featureGroups) return null;
-        for (const group of this.currentData.featureGroups) {
-            for (const feature of group.features) {
-                if (feature.subFeatures && feature.subFeatures.some(sf => sf.id === subFeatureId)) {
-                    return feature;
-                }
-            }
-        }
-        return null;
-    }
-
-    getTestTypeDisplayName(testType) {
-        const displayNames = {
-            'ci_night': 'CI Night',
-            'regression': 'Regression', 
-            'weekly_regression': 'Weekly Regression',
-            'full_regression': 'Full Regression'
-        };
-        return displayNames[testType] || testType;
-    }
-
-    updateDisplay() {
-        this.updateTotalTime();
-        this.updateSelectedList();
-    }
-
-    updateTotalTime() {
-        const totalMinutes = this.selectedTests.reduce((sum, test) => sum + test.time, 0);
-        document.getElementById('totalTime').textContent = formatTime(totalMinutes);
-    }
-
-    updateSelectedList() {
-        const listContainer = document.getElementById('selectedList');
-        const statsContainer = document.getElementById('selectedStats');
-        
-        // 更新统计信息
-        this.updateSelectedStats();
-        
-        if (this.selectedTests.length === 0) {
-            listContainer.innerHTML = `
-                <div class="placeholder">
-                    <div class="placeholder-text">No selection</div>
-                    <div class="placeholder-hint">Select feature tags from the left to display here</div>
-                </div>
-            `;
-            return;
-        }
-
-        const groupedTests = this.selectedTests.reduce((groups, test) => {
-            if (!groups[test.groupName]) groups[test.groupName] = [];
-            groups[test.groupName].push(test);
-            return groups;
-        }, {});
-
-        let html = '';
-        Object.keys(groupedTests).forEach(groupName => {
-            html += `<div class="selected-group">
-                <div class="selected-group-header">
-                    <i class="fas fa-folder-open"></i>
-                    ${groupName}
-                </div>
-                <div class="selected-table">`;
-            
-            groupedTests[groupName].forEach(test => {
-                // 使用正确的测试类型显示名称
-                const testTypeDisplay = this.getTestTypeDisplayName(test.testType);
-                const timeDisplay = formatTime(test.time);
-                
-                html += `
-                    <div class="selected-row">
-                        <div class="selected-feature">${test.featureName}</div>
-                        <div class="selected-test-type">${testTypeDisplay}</div>
-                        <div class="selected-time">${timeDisplay}</div>
-                        <button class="remove-btn" onclick="app.removeSelectedTest('${test.featureName}', '${test.testType}')" title="移除此项">
-                            <i class="fas fa-times"></i>
-                        </button>
-                    </div>
-                `;
-            });
-            
-            html += `</div></div>`;
-        });
-        listContainer.innerHTML = html;
-    }
-
-    updateSelectedStats() {
-        const statsContainer = document.getElementById('selectedStats');
-        const count = this.selectedTests.length;
-        const totalTime = this.selectedTests.reduce((sum, test) => sum + test.time, 0);
-        
-        // 当数量为0时，不显示统计信息
-        if (count === 0) {
-            statsContainer.innerHTML = '';
-            return;
-        }
-        
-        statsContainer.innerHTML = `
-            <span class="stats-item">
-                <i class="fas fa-tag"></i> ${count} selected
-            </span>
-            <span class="stats-item">
-                <i class="fas fa-clock"></i> ${formatTime(totalTime)}
-            </span>
-        `;
-    }
-
-    removeSelectedTest(featureName, testType) {
-        // 从选中测试数组中移除
-        this.selectedTests = this.selectedTests.filter(test => 
-            !(test.featureName === featureName && test.testType === testType)
-        );
-        
-        // 取消对应的radio button选中状态
-        const radioButtons = document.querySelectorAll('input[type="radio"]');
-        radioButtons.forEach(radio => {
-            if (radio.name === `test_${featureName}` && radio.value === testType) {
-                radio.checked = false;
-            }
-        });
-        
-        // 更新显示
-        this.updateDisplay();
-        
-        // 显示通知
-        this.showNotification(`已移除 ${featureName} - ${this.getTestTypeDisplayName(testType)}`, 'info');
-    }
-
-    generateCommand() {
-        if (this.selectedTests.length === 0) {
-            this.showNotification('请先选择测试标签', 'warning');
-            return;
-        }
-        
-        // 优化选中项：如果有子特性的Feature的所有可用子特性都被选中，则使用父Feature
-        // 按测试类型分组
-        const testsByType = {};
-        this.selectedTests.forEach(test => {
-            if (!testsByType[test.testType]) {
-                testsByType[test.testType] = [];
-            }
-            testsByType[test.testType].push(test);
-        });
-
-        const commands = [];
-
-        Object.entries(testsByType).forEach(([testType, tests]) => {
-            // 按父功能分组
-            const testsByParent = {}; // parentId -> {parent: featureObj, selectedChildren: []}
-            const orphans = [];
-
-            tests.forEach(test => {
-                const parent = this.findParentFeature(test.featureId);
-                if (parent) {
-                    if (!testsByParent[parent.id]) {
-                        testsByParent[parent.id] = {
-                            parent: parent,
-                            selectedChildren: []
-                        };
-                    }
-                    testsByParent[parent.id].selectedChildren.push(test);
-                } else {
-                    orphans.push(test);
-                }
-            });
-
-            // 处理有父功能的情况
-            Object.values(testsByParent).forEach(({parent, selectedChildren}) => {
-                // 找出该测试级别下所有实际可用的子功能
-                // 必须确保只统计在该级别下实际有测试的子功能
-                const availableSubFeatures = parent.subFeatures.filter(sf => 
-                    sf.tests && sf.tests[testType] && !sf.tests[testType].isEmpty
-                );
-
-                if (availableSubFeatures.length > 0 && availableSubFeatures.length === selectedChildren.length) {
-                    // 所有可用子功能都被选中 -> 使用父功能名称
-                    commands.push(`- --include ${testType}AND${parent.name}`);
-                    console.log(`[Command Optimizer] Collapsed ${selectedChildren.length} sub-features into parent: ${parent.name} (${testType})`);
-                } else {
-                    // 未全选 -> 使用各自的子功能名称
-                    selectedChildren.forEach(child => {
-                        commands.push(`- --include ${child.testType}AND${child.featureName}`);
-                    });
-                }
-            });
-
-            // 处理无父功能的情况（即Feature本身就是叶子节点）
-            orphans.forEach(test => {
-                commands.push(`- --include ${test.testType}AND${test.featureName}`);
-            });
-        });
-        
-        // 每个命令换行显示
-        const commandText = commands.join('\n');
-        
-        document.getElementById('commandOutput').innerHTML = `<pre><code>${commandText}</code></pre>`;
-        document.getElementById('copyBtn').style.display = 'block';
-    }
-
-    async copyCommand() {
-        const commandText = document.querySelector('#commandOutput code')?.textContent;
-        if (!commandText) {
-            this.showNotification('没有可复制的命令', 'warning');
-            return;
-        }
-        
-        // 首先记录环境信息以便调试
-        this.getClipboardInfo();
-        
-        // 尝试现代 Clipboard API（适用于安全上下文）
-        if (navigator.clipboard && window.isSecureContext) {
-            try {
-                await navigator.clipboard.writeText(commandText);
-                this.showNotification('✅ Command copied to clipboard successfully!', 'success');
+        _restoreSessionDraft() {
+            const draft = UI.storage.getJSON(DRAFT_SESSION_KEY, null, 'session');
+            if (!draft || draft.version !== 1 || !draft.rules || typeof draft.rules !== 'object') {
                 return;
-            } catch (error) {
-                console.warn('📋 Clipboard API failed, falling back to execCommand:', error);
-                // 继续尝试fallback方案
+            }
+            const r = draft.rules;
+            this.rules = {
+                includes: Array.isArray(r.includes) ? r.includes.map(String) : [],
+                excludes: Array.isArray(r.excludes) ? r.excludes.map(String) : [],
+                suites: Array.isArray(r.suites) ? r.suites.map(String) : [],
+                tests: Array.isArray(r.tests) ? r.tests.map(String) : [],
+                customArgs: Array.isArray(r.customArgs) ? r.customArgs.map(String) : []
+            };
+            if (typeof draft.activeConfigId === 'string' && draft.activeConfigId) {
+                this.pendingDraftActiveId = draft.activeConfigId;
             }
         }
-        
-        // Fallback方案：使用传统的 execCommand（兼容所有环境）
-        try {
-            const success = this.fallbackCopyToClipboard(commandText);
-            if (success) {
-                this.showNotification('✅ Command copied to clipboard (fallback method)', 'success');
-            } else {
-                console.warn('📋 Both clipboard methods failed, showing manual copy modal');
-                this.showManualCopyModal(commandText);
-            }
-        } catch (error) {
-            console.error('📋 All copy methods failed:', error);
-            this.showManualCopyModal(commandText);
-        }
-    }
 
-    // Fallback复制方案 - 兼容所有浏览器和环境
-    fallbackCopyToClipboard(text) {
-        // 创建临时文本区域
-        const textArea = document.createElement('textarea');
-        textArea.value = text;
-        
-        // 设置样式使其不可见
-        textArea.style.position = 'fixed';
-        textArea.style.top = '0';
-        textArea.style.left = '0';
-        textArea.style.width = '2em';
-        textArea.style.height = '2em';
-        textArea.style.padding = '0';
-        textArea.style.border = 'none';
-        textArea.style.outline = 'none';
-        textArea.style.boxShadow = 'none';
-        textArea.style.background = 'transparent';
-        textArea.style.opacity = '0';
-        textArea.style.zIndex = '-1';
-        
-        document.body.appendChild(textArea);
-        textArea.focus();
-        textArea.select();
-        
-        try {
-            // 尝试执行复制命令
-            const successful = document.execCommand('copy');
-            document.body.removeChild(textArea);
-            return successful;
-        } catch (err) {
-            document.body.removeChild(textArea);
-            console.error('execCommand copy failed:', err);
+        _saveSessionDraft() {
+            UI.storage.setJSON(DRAFT_SESSION_KEY, {
+                version: 1,
+                rules: this.rules,
+                activeConfigId: this.activeConfig ? this.activeConfig.id : null
+            }, 'session');
+        }
+
+        async init() {
+            // Hydrate cached localStorage configs, snippets & settings immediately so offline / slow-VPN startup is instant
+            const cachedCfgs = UI.storage.getJSON('testConfigs', []);
+            const cachedPins = UI.storage.getJSON('pinnedConfigs', []);
+            const cachedSnps = UI.storage.getJSON('ts.snippets.cache', null);
+            const cachedSets = UI.storage.getJSON('ts.settings.cache', null);
+            if (Array.isArray(cachedCfgs) && cachedCfgs.length > 0) {
+                this.savedConfigs = cachedCfgs.map(c => RF.normalizeConfig(c)).filter(Boolean);
+            }
+            if (Array.isArray(cachedPins)) {
+                this.pinnedConfigs = cachedPins;
+            }
+            if (cachedSnps && cachedSnps.version === 1 && Array.isArray(cachedSnps.snippets)) {
+                this.snippets = cachedSnps.snippets;
+                this.snippetsSource = 'cache';
+            }
+            if (cachedSets && cachedSets.version === 1 && cachedSets.sections && typeof cachedSets.sections === 'object') {
+                this.quickPresetsSec = cachedSets.sections.quickPresets || null;
+                this.settingsHistory = Array.isArray(cachedSets.history) ? cachedSets.history : [];
+                this.settingsSource = 'cache';
+            }
+            this._renderConfigList();
+            this._renderQuickPresetsBar();
+            this._renderSnippetBar();
+
+            try {
+                const { data } = await this.api.loadSuiteTags();
+                this.model = RF.buildModel(data, TAX);
+                this._renderSnapshotMeta();
+                this._populateOwners();
+                this._renderTeamTabCounts();
+                this._recomputeAndRender(false);
+            } catch (err) {
+                this.els.treeScroll.textContent = '';
+                this.els.treeScroll.appendChild(el('div', 'empty-state', `加载快照失败：${err.message}`));
+                this.els.snapshotStamp.textContent = '快照加载失败';
+                UI.toast(`加载快照失败：${err.message}`, 'error');
+            }
+
+            await this._loadServerConfigs();
+        }
+
+        async _loadServerConfigs() {
+            const [cfgRes, pinRes, snpRes, setRes] = await Promise.all([
+                this.api.loadConfigs(),
+                this.api.loadPinnedConfigs(),
+                this.api.loadSnippets(),
+                this.api.loadSettings()
+            ]);
+
+            this.savedConfigs = (cfgRes.configs || []).map(c => RF.normalizeConfig(c)).filter(Boolean);
+            this.pinnedConfigs = Array.isArray(pinRes.pinnedConfigs) ? pinRes.pinnedConfigs : [];
+            this.snippets = Array.isArray(snpRes && snpRes.snippets) ? snpRes.snippets : [];
+            this.snippetsSource = (snpRes && snpRes.source) || 'cache';
+            this.snippetsErrorStatus = (snpRes && snpRes.error && snpRes.error.status) || null;
+            this.quickPresetsSec = (setRes && setRes.sections && setRes.sections.quickPresets)
+                ? setRes.sections.quickPresets
+                : null;
+            this.settingsHistory = (setRes && Array.isArray(setRes.history)) ? setRes.history : [];
+            this.settingsSource = (setRes && setRes.source) || 'cache';
+            this.settingsErrorStatus = (setRes && setRes.error && setRes.error.status) || null;
+
+            // Link pending active config from session draft if it still exists
+            if (this.pendingDraftActiveId) {
+                const matchedCfg = this.savedConfigs.find(c => c.id === this.pendingDraftActiveId);
+                this.pendingDraftActiveId = null;
+                if (matchedCfg) {
+                    this.activeConfig = {
+                        id: matchedCfg.id,
+                        name: matchedCfg.name,
+                        originalArgs: [...(matchedCfg.args || RF.rulesToArgs(matchedCfg.rules))],
+                        originalRules: deepClone(matchedCfg.rules)
+                    };
+                    this._detectActiveChanges();
+                } else {
+                    this._saveSessionDraft();
+                }
+            }
+
+            this._updateApiStatus(cfgRes.source === 'server');
+            this._renderConfigList();
+            this._renderQuickPresetsBar();
+            this._renderSnippetBar();
+            this._renderOutputPanel();
+        }
+
+        _updateApiStatus(online) {
+            const box = this.els.apiStatus;
+            const outdated = online && (this.settingsErrorStatus === 404 || this.snippetsErrorStatus === 404);
+            box.className = `api-status${(online && !outdated) ? ' online' : ''}`;
+            box.textContent = '';
+            box.appendChild(el('span', 'status-dot'));
+            if (outdated) {
+                box.appendChild(el('span', '', '后端需更新'));
+                box.title = '已连接旧版后端：缺少常用参数组或团队默认设置接口，请更新并重启 server/api_server.py';
+            } else {
+                box.appendChild(el('span', '', online ? '已连接服务器' : '本地缓存'));
+                box.title = '';
+            }
+        }
+
+        _renderSnapshotMeta() {
+            const s = this.model.stats;
+            const ts = this.model.generated ? this.model.generated.slice(0, 16).replace('T', ' ') : '未知';
+            this.els.snapshotStamp.textContent = `${s.suites} Suites · ${s.cases.toLocaleString()} 用例`;
+            this.els.snapshotStamp.title =
+                `${s.suites} Suites · ${s.subSuites} 次级 Suite · ${s.files.toLocaleString()} 文件 · ${s.cases.toLocaleString()} 用例（含 ${s.debugCases} debug） · ${s.uniqueTags} Tag\n快照时间: ${ts}`;
+        }
+
+        _populateOwners() {
+            const sel = this.els.ownerSelect;
+            sel.textContent = '';
+            const allOpt = el('option', '', '全部负责人');
+            allOpt.value = '';
+            sel.appendChild(allOpt);
+            this.model.owners.forEach(o => {
+                const opt = el('option', '', `${o.display} (${o.caseCount})`);
+                opt.value = o.key;
+                sel.appendChild(opt);
+            });
+        }
+
+        _renderTeamTabCounts() {
+            const counts = { all: 0, data1: 0, data2: 0, unassigned: 0 };
+            this.model.allCases.forEach(c => {
+                counts.all += 1;
+                if (c.teams.includes('data1')) counts.data1 += 1;
+                if (c.teams.includes('data2')) counts.data2 += 1;
+                if (c.teams.length === 0) counts.unassigned += 1;
+            });
+            this.els.teamTabs.querySelectorAll('.team-btn').forEach(btn => {
+                const key = btn.dataset.team;
+                const label = key === 'all' ? 'All' : (key === 'unassigned' ? 'Other' : key);
+                btn.textContent = '';
+                btn.appendChild(document.createTextNode(label + ' '));
+                btn.appendChild(el('span', 'team-cnt', String(counts[key] || 0)));
+            });
+        }
+
+        /* ==================== Suite Tree Filtering & Lazy Rendering ==================== */
+        _passesFilters(node) {
+            if (this.teamFilter !== 'all') {
+                if (node.type === 'case') {
+                    if (this.teamFilter === 'unassigned') {
+                        if (node.teams.length > 0) return false;
+                    } else if (!node.teams.includes(this.teamFilter)) {
+                        return false;
+                    }
+                } else {
+                    if (this.teamFilter === 'unassigned') {
+                        if (!node.hasUnassignedTeam) return false;
+                    } else if (!node.teams.has(this.teamFilter)) {
+                        return false;
+                    }
+                }
+            }
+
+            if (this.ownerFilter) {
+                if (node.type === 'case') {
+                    if (!node.owners.includes(this.ownerFilter)) return false;
+                } else if (!node.owners.has(this.ownerFilter)) {
+                    return false;
+                }
+            }
+
+            const q = this.searchTerm.trim().toLowerCase();
+            if (!q) return true;
+            return this._matchesSearch(node, q);
+        }
+
+        _matchesSearch(node, q) {
+            if (node.name.toLowerCase().includes(q)) return true;
+            if ((node.ownTags || []).some(t => t.toLowerCase().includes(q))) return true;
+            if (node.children && node.children.length) {
+                return node.children.some(ch => this._matchesSearch(ch, q));
+            }
             return false;
         }
-    }
 
-    // 显示手动复制模态框
-    showManualCopyModal(commandText) {
-        const modal = this.createManualCopyModal(commandText);
-        document.body.appendChild(modal);
-        
-        // 自动选择文本
-        const textarea = modal.querySelector('.manual-copy-textarea');
-        textarea.focus();
-        textarea.select();
-        
-        // 添加关闭事件
-        const closeBtn = modal.querySelector('.close-manual-copy');
-        const backdrop = modal.querySelector('.manual-copy-backdrop');
-        
-        const closeModal = () => {
-            document.body.removeChild(modal);
-        };
-        
-        closeBtn.addEventListener('click', closeModal);
-        backdrop.addEventListener('click', closeModal);
-        
-        // ESC键关闭
-        const handleEsc = (e) => {
-            if (e.key === 'Escape') {
-                closeModal();
-                document.removeEventListener('keydown', handleEsc);
-            }
-        };
-        document.addEventListener('keydown', handleEsc);
-        
-        this.showNotification('🔒 Manual copy required due to browser security restrictions', 'warning');
-    }
+        _computeMatchedAncestors() {
+            const set = new Set();
+            if (!this.model || !this.evalResult || !this.evalResult.hasPositiveFilter) return set;
+            this.evalResult.matchedFileIds.forEach(fid => {
+                let cur = this.model.nodesById.get(fid);
+                while (cur && cur.parentId) {
+                    set.add(cur.parentId);
+                    cur = this.model.nodesById.get(cur.parentId);
+                }
+            });
+            return set;
+        }
 
-    // 检测复制能力和环境信息（调试用）
-    getClipboardInfo() {
-        const info = {
-            hasClipboardAPI: !!navigator.clipboard,
-            isSecureContext: window.isSecureContext,
-            protocol: window.location.protocol,
-            hostname: window.location.hostname,
-            userAgent: navigator.userAgent.substring(0, 100) + '...',
-            execCommandSupported: document.queryCommandSupported && document.queryCommandSupported('copy')
-        };
-        
-        console.log('📋 Clipboard环境信息:', info);
-        return info;
-    }
+        _renderTree() {
+            const container = this.els.treeScroll;
+            if (!this.model) return;
+            const prevScroll = container.scrollTop;
+            container.textContent = '';
 
-    // 测试复制功能（供开发者调试使用）
-    async testCopyFunction() {
-        console.log('🧪 Testing copy function...');
-        const testText = 'Test copy function - ' + new Date().toISOString();
-        
-        try {
-            if (navigator.clipboard && window.isSecureContext) {
-                await navigator.clipboard.writeText(testText);
-                console.log('✅ Modern Clipboard API works!');
-                return 'modern';
+            this.matchedAncestorIds = this._computeMatchedAncestors();
+
+            const ul = el('ul', 'tree-ul');
+            const frag = document.createDocumentFragment();
+            let visibleCount = 0;
+
+            this.model.rootNodes.forEach(rn => {
+                if (!this._passesFilters(rn)) return;
+                visibleCount += 1;
+                frag.appendChild(this._buildTreeNode(rn));
+            });
+
+            if (visibleCount === 0) {
+                container.appendChild(el('div', 'tree-empty-state', '未找到符合当前筛选条件的 Suite 或 Tag。'));
             } else {
-                const success = this.fallbackCopyToClipboard(testText);
-                if (success) {
-                    console.log('✅ Fallback execCommand works!');
-                    return 'fallback';
-                } else {
-                    console.log('❌ Both methods failed');
-                    return 'failed';
+                ul.appendChild(frag);
+                container.appendChild(ul);
+            }
+
+            container.scrollTop = prevScroll;
+        }
+
+        _buildTreeNode(node) {
+            const li = el('li', 'tree-li');
+            li.dataset.nodeId = node.id;
+
+            const hasChildren = Array.isArray(node.children) && node.children.length > 0;
+            const autoOpen = Boolean(this.searchTerm.trim()) && node.type !== 'file';
+            const isExpanded = hasChildren && (autoOpen || this.expandedIds.has(node.id));
+
+            li.appendChild(this._buildTreeRow(node, hasChildren, isExpanded));
+
+            if (hasChildren) {
+                const childUl = el('ul', 'tree-children');
+                childUl.hidden = !isExpanded;
+                if (isExpanded) {
+                    const cFrag = document.createDocumentFragment();
+                    node.children.forEach(ch => {
+                        if (this._passesFilters(ch)) cFrag.appendChild(this._buildTreeNode(ch));
+                    });
+                    childUl.appendChild(cFrag);
+                }
+                li.appendChild(childUl);
+            }
+            return li;
+        }
+
+        _shortSuiteExpr(node) {
+            const segs = node.suiteSegments.slice(1).map(s => s.replace(/\.robot$/i, ''));
+            return segs.length >= 2 ? `${segs[segs.length - 2]}.${segs[segs.length - 1]}` : segs.join('.');
+        }
+
+        _shortTestExpr(caseNode) {
+            return `${caseNode.fileName.replace(/\.robot$/i, '')}.${caseNode.name}`;
+        }
+
+        _isLevelActiveOnNode(node, levelKey) {
+            const ownF = node.ownFeatureTags || [];
+            return ownF.length > 0 && ownF.some(ft => this.rules.includes.includes(`${levelKey}AND${ft}`));
+        }
+
+        _buildTreeRow(node, hasChildren, isExpanded) {
+            const row = el('div', 'tree-row');
+            row.dataset.nodeId = node.id;
+
+            const hasOwnDebug = (node.ownTags || []).some(t => RF.classifyTag(t, this.model.taxonomy) === 'debug');
+            if ((node.type === 'case' && node.isDebug) || (node.type !== 'case' && hasOwnDebug)) {
+                row.classList.add('is-debug-row');
+            }
+            if (this.focusedNodeId === node.id) {
+                row.classList.add('is-kb-focus');
+            }
+            if (this.evalResult && this.evalResult.hasPositiveFilter) {
+                if (node.type === 'file' && this.evalResult.matchedFileIds.has(node.id)) {
+                    row.classList.add('is-matched');
+                } else if ((node.type === 'suite' || node.type === 'subsuite') && !isExpanded && this.matchedAncestorIds.has(node.id)) {
+                    row.classList.add('is-matched');
                 }
             }
-        } catch (error) {
-            console.error('❌ Copy test error:', error);
-            return 'error';
-        }
-    }
 
-    // 创建手动复制模态框
-    createManualCopyModal(commandText) {
-        const clipboardInfo = this.getClipboardInfo();
-        const isHttps = clipboardInfo.protocol === 'https:';
-        const isLocalhost = clipboardInfo.hostname === 'localhost' || clipboardInfo.hostname === '127.0.0.1';
-        const isFileProtocol = clipboardInfo.protocol === 'file:';
-        
-        let reasonText = '';
-        if (!isHttps && !isLocalhost && !isFileProtocol) {
-            reasonText = `当前页面使用 HTTP 协议访问远程服务器，现代浏览器出于安全考虑限制了剪贴板操作。`;
-        } else if (!clipboardInfo.hasClipboardAPI) {
-            reasonText = `浏览器不支持现代剪贴板 API。`;
-        } else {
-            reasonText = `剪贴板操作被浏览器阻止。`;
-        }
-        
-        const modalHtml = `
-            <div class="manual-copy-modal">
-                <div class="manual-copy-backdrop"></div>
-                <div class="manual-copy-content">
-                    <div class="manual-copy-header">
-                        <h3><i class="fas fa-copy"></i> Manual Copy Required</h3>
-                        <button class="close-manual-copy" type="button">
-                            <i class="fas fa-times"></i>
-                        </button>
-                    </div>
-                    <div class="manual-copy-body">
-                        <p><i class="fas fa-shield-alt"></i> ${reasonText}</p>
-                        <textarea class="manual-copy-textarea" readonly>${commandText}</textarea>
-                        <div class="manual-copy-tips">
-                            <strong>Copy Methods:</strong>
-                            <ul>
-                                <li><kbd>Ctrl+A</kbd> Select All → <kbd>Ctrl+C</kbd> Copy (Windows/Linux)</li>
-                                <li><kbd>Cmd+A</kbd> Select All → <kbd>Cmd+C</kbd> Copy (macOS)</li>
-                                <li>Right-click and select "Copy" after selecting text</li>
-                            </ul>
-                                                         <div class="environment-info">
-                                 <strong>Environment Info:</strong>
-                                 <ul>
-                                     <li>Protocol: <code>${clipboardInfo.protocol}</code></li>
-                                     <li>Secure Context: <code>${clipboardInfo.isSecureContext ? 'Yes' : 'No'}</code></li>
-                                     <li>Clipboard API: <code>${clipboardInfo.hasClipboardAPI ? 'Available' : 'Not Available'}</code></li>
-                                 </ul>
-                                 ${!isHttps && !isLocalhost && !isFileProtocol ? `
-                                 <div class="solution-tips">
-                                     <strong>💡 Solution:</strong>
-                                     <p>To enable automatic copying, access this page via HTTPS or localhost:</p>
-                                     <ul>
-                                         <li>Ask your admin to configure HTTPS for this server</li>
-                                         <li>Or access via <code>https://your-server/path</code></li>
-                                         <li>Or use <code>localhost</code> if running locally</li>
-                                     </ul>
-                                 </div>
-                                 ` : ''}
-                             </div>
-                        </div>
-                    </div>
-                </div>
-            </div>
-        `;
-        
-        const div = document.createElement('div');
-        div.innerHTML = modalHtml;
-        return div.firstElementChild;
-    }
-
-    clearAllSelections() {
-        // 清空选择的测试数组
-        this.selectedTests = [];
-        
-        // 清空活跃配置状态
-        this.clearActiveConfig();
-        
-        // 清空所有radio button的选中状态
-        const radioButtons = document.querySelectorAll('input[type="radio"]');
-        radioButtons.forEach(radio => radio.checked = false);
-        
-        // 清空命令输出
-        document.getElementById('commandOutput').innerHTML = '<p class="placeholder">Please select test tags and click generate command</p>';
-        document.getElementById('copyBtn').style.display = 'none';
-        
-        // 重置统计信息
-        const statsContainer = document.getElementById('selectedStats');
-        if (statsContainer) {
-            statsContainer.innerHTML = '';
-        }
-        
-        // 更新显示
-        this.updateDisplay();
-        
-        // 显示通知
-        this.showNotification('已清空所有选择', 'info');
-    }
-
-    toggleSettings() {
-        const settingsPanel = document.getElementById('settingsPanel');
-        const isActive = settingsPanel.classList.contains('active');
-        
-        if (isActive) {
-            // 关闭设置面板
-            settingsPanel.classList.remove('active');
-            this.removeSettingsMouseLeaveHandler();
-        } else {
-            // 打开设置面板
-            settingsPanel.classList.add('active');
-            this.addSettingsMouseLeaveHandler();
-        }
-    }
-
-    addSettingsMouseLeaveHandler() {
-        const settingsPanel = document.getElementById('settingsPanel');
-        
-        // 移除可能存在的旧事件监听器
-        this.removeSettingsMouseLeaveHandler();
-        
-        // 创建新的事件处理函数
-        this.settingsMouseLeaveHandler = (event) => {
-            // 检查鼠标是否真的离开了设置面板区域
-            const rect = settingsPanel.getBoundingClientRect();
-            const mouseX = event.clientX;
-            const mouseY = event.clientY;
-            
-            // 如果鼠标在面板外部，则关闭面板
-            if (mouseX < rect.left || mouseX > rect.right || 
-                mouseY < rect.top || mouseY > rect.bottom) {
-                settingsPanel.classList.remove('active');
-                this.removeSettingsMouseLeaveHandler();
-            }
-        };
-        
-        // 添加事件监听器
-        settingsPanel.addEventListener('mouseleave', this.settingsMouseLeaveHandler);
-    }
-
-    removeSettingsMouseLeaveHandler() {
-        const settingsPanel = document.getElementById('settingsPanel');
-        if (this.settingsMouseLeaveHandler) {
-            settingsPanel.removeEventListener('mouseleave', this.settingsMouseLeaveHandler);
-            this.settingsMouseLeaveHandler = null;
-        }
-    }
-
-    showNotification(message, type = 'info') {
-        const existingNotification = document.querySelector('.notification');
-        if (existingNotification) existingNotification.remove();
-
-        const notification = document.createElement('div');
-        notification.className = `notification ${type}`;
-        
-        let iconClass;
-        switch (type) {
-            case 'success': iconClass = 'fa-check-circle'; break;
-            case 'warning': iconClass = 'fa-exclamation-triangle'; break;
-            case 'error': iconClass = 'fa-times-circle'; break;
-            default: iconClass = 'fa-info-circle';
-        }
-
-        notification.innerHTML = `
-            <i class="fas ${iconClass}"></i>
-            <span>${message}</span>
-            <button class="close-notification">&times;</button>
-        `;
-
-        document.body.appendChild(notification);
-        notification.querySelector('.close-notification').addEventListener('click', () => notification.remove());
-        setTimeout(() => { if (notification.parentNode) notification.remove(); }, 5000);
-    }
-
-    // Excel解析功能 - 从debug-excel.html移植的完整逻辑
-    async parseExcelFile() {
-        const fileInput = document.getElementById('excelFile');
-        const sheetNameInput = document.getElementById('sheetName');
-        const previewDiv = document.getElementById('excelPreview');
-        const previewContent = document.getElementById('excelPreviewContent');
-
-        if (!fileInput.files || fileInput.files.length === 0) {
-            console.log('❌ 解析错误: 请先选择Excel文件');
-            this.showNotification('请先选择Excel文件', 'error');
-            return;
-        }
-
-        const file = fileInput.files[0];
-        const sheetName = sheetNameInput.value.trim() || 'Sheet1';
-        
-        console.log(`🚀 [开始解析] 解析文件: ${file.name}, 工作表: ${sheetName}`);
-        this.showNotification('正在解析Excel文件...', 'info');
-
-        try {
-            // 读取文件
-            console.log('📖 [文件读取] 正在读取文件内容...');
-            const arrayBuffer = await file.arrayBuffer();
-            
-            // 解析Excel
-            console.log('📋 [Excel解析] 正在解析Excel工作簿...');
-            const workbook = XLSX.read(arrayBuffer, { type: 'array' });
-            
-            console.log(`📑 [工作表检查] 可用工作表: ${workbook.SheetNames.join(', ')}`);
-            
-            if (!workbook.SheetNames.includes(sheetName)) {
-                throw new Error(`工作表 "${sheetName}" 不存在`);
+            // Left cluster
+            const left = el('div', 'row-left');
+            if (hasChildren) {
+                const chev = el('button', 'chev-btn');
+                chev.type = 'button';
+                chev.dataset.action = 'toggle-expand';
+                chev.dataset.nodeId = node.id;
+                chev.setAttribute('aria-expanded', isExpanded ? 'true' : 'false');
+                chev.appendChild(UI.chevronSvg(isExpanded));
+                left.appendChild(chev);
+            } else {
+                left.appendChild(el('span', 'leaf-dot', '·'));
             }
 
-            const worksheet = workbook.Sheets[sheetName];
-            const jsonData = XLSX.utils.sheet_to_json(worksheet, { header: 1 });
-            
-            console.log(`📈 [数据提取] ✅ 提取到 ${jsonData.length} 行数据`);
-            
-            // 使用增强的解析逻辑
-            const parsedData = this.convertExcelToFeatureData(jsonData);
-            
-            console.log(`🎉 [解析完成] ✅ 成功解析 ${parsedData.featureGroups.length} 个feature group`);
-            
-            // 更新界面
-            previewDiv.style.display = 'block';
-            previewContent.innerHTML = this.generateDetailedExcelPreview(parsedData);
+            const title = el('span', `node-title is-${node.type}`, node.name);
+            title.dataset.action = hasChildren ? 'toggle-expand' : 'row-focus';
+            title.dataset.nodeId = node.id;
+            const effList = node.effectiveTags && node.effectiveTags.length ? node.effectiveTags.join(', ') : '(无)';
+            title.title = node.type === 'case'
+                ? `Line ${node.line} · 生效 Tag: ${effList}`
+                : `${node.rfFullPath}\n可执行 ${node.runnableCases}/${node.totalCases} 用例 · 生效 Tag: ${effList}`;
+            left.appendChild(title);
 
-            this.currentData = parsedData;
-            
-            // 保存解析的数据到服务器
-            await this.saveCurrentData();
-            
-            this.renderFeatureGroups();
-            this.updateDisplay();
-            await this.updateDataStatusDisplay(); // 更新数据状态显示
-            
-            // 计算统计信息用于通知
-            const totalFeatures = parsedData.featureGroups.reduce((sum, group) => sum + group.features.length, 0);
-            const totalSubFeatures = parsedData.featureGroups.reduce((sum, group) => 
-                sum + group.features.reduce((subSum, feature) => 
-                    subSum + (feature.subFeatures ? feature.subFeatures.length : 0), 0), 0);
-            
-            // 统计test_level信息
-            const testLevelCount = parsedData.testLevels ? parsedData.testLevels.length : 0;
-            
-            let successMessage = `✅ 成功解析Excel文件！
-• ${parsedData.featureGroups.length} 个feature group
-• ${totalFeatures} 个feature tag
-• ${totalSubFeatures} 个sub feature tag`;
-            
-            if (testLevelCount > 0) {
-                successMessage += `\n• ${testLevelCount} 个测试级别: ${parsedData.testLevels.join(', ')}`;
+            const normIncs = new Set(this.rules.includes.map(RF.normalizeRF));
+            const normExcs = new Set(this.rules.excludes.map(RF.normalizeRF));
+            const ownOwners = [];
+
+            (node.ownTags || []).forEach(tag => {
+                const cat = RF.classifyTag(tag, this.model.taxonomy);
+                if (cat === 'owner') {
+                    ownOwners.push(tag);
+                    return;
+                }
+                if (cat === 'level') return; // Represented by CI / Reg buttons on row right
+                if (cat === 'muted' && !this.showMutedTags) return;
+
+                const tok = el('button', `tag-token cat-${cat}`, tag);
+                tok.type = 'button';
+                tok.dataset.action = 'click-tag';
+                tok.dataset.tag = tag;
+                tok.dataset.nodeId = node.id;
+
+                const norm = RF.normalizeRF(tag);
+                if (normIncs.has(norm)) tok.classList.add('is-inc');
+                else if (normExcs.has(norm)) tok.classList.add('is-exc');
+
+                const info = this.model.tagIndex.get(norm);
+                if (info) {
+                    const sc = info.topSuites.size;
+                    tok.title = `${tag} · ${info.runnableCases} 可执行用例 (${info.totalCases} 总计) · 跨 ${sc} 个一级 Suite\n点击按编辑框当前模式加入（包含 / 排除），Shift+点击反向`;
+                    if (cat === 'feature' && sc > 1) {
+                        tok.appendChild(el('span', 'cross-sup', `×${sc}`));
+                    }
+                }
+                left.appendChild(tok);
+            });
+
+            row.appendChild(left);
+
+            // Right cluster: Owner avatars + hover action pills + persistent counts
+            const right = el('div', 'row-right');
+
+            ownOwners.forEach(ot => {
+                const disp = RF.extractOwnerDisplay(ot, TAX.ownerPrefix);
+                const oKey = RF.canonicalOwnerKey(disp);
+                const av = el('button', `owner-avatar${this.ownerFilter === oKey ? ' active' : ''}`, ownerInitials(disp));
+                av.type = 'button';
+                av.dataset.action = 'toggle-owner';
+                av.dataset.ownerKey = oKey;
+                av.title = `负责人: ${disp}（点击按该负责人筛选）`;
+                right.appendChild(av);
+            });
+
+            const acts = el('div', 'row-actions');
+            let anyActive = false;
+
+            if (node.type !== 'case') {
+                const ciActive = this._isLevelActiveOnNode(node, 'ci_night');
+                const regActive = this._isLevelActiveOnNode(node, 'regression');
+                if (ciActive || regActive) anyActive = true;
+
+                const ciBtn = el('button', `act-pill${ciActive ? ' active' : ''}`, 'CI');
+                ciBtn.type = 'button';
+                ciBtn.disabled = node.ciCount === 0;
+                ciBtn.dataset.action = 'quick-level';
+                ciBtn.dataset.level = 'ci_night';
+                ciBtn.dataset.nodeId = node.id;
+                ciBtn.title = node.ciCount > 0 ? `加入 CI 规则 (${node.ciCount} 条可执行用例)` : '无 ci_night 可执行用例';
+                acts.appendChild(ciBtn);
+
+                const regBtn = el('button', `act-pill${regActive ? ' active' : ''}`, 'Reg');
+                regBtn.type = 'button';
+                regBtn.disabled = node.regCount === 0;
+                regBtn.dataset.action = 'quick-level';
+                regBtn.dataset.level = 'regression';
+                regBtn.dataset.nodeId = node.id;
+                regBtn.title = node.regCount > 0 ? `加入 Regression 规则 (${node.regCount} 条可执行用例)` : '无 regression 可执行用例';
+                acts.appendChild(regBtn);
+
+                if (node.type === 'file') {
+                    const sExpr = this._shortSuiteExpr(node);
+                    const sActive = this.rules.suites.includes(sExpr);
+                    if (sActive) anyActive = true;
+                    const sBtn = el('button', `act-pill${sActive ? ' active' : ''}`, '--suite');
+                    sBtn.type = 'button';
+                    sBtn.dataset.action = 'toggle-suite';
+                    sBtn.dataset.nodeId = node.id;
+                    sBtn.title = `按文件精准运行: --suite ${sExpr}`;
+                    acts.appendChild(sBtn);
+                }
+            } else {
+                const tExpr = this._shortTestExpr(node);
+                const tActive = this.rules.tests.includes(tExpr);
+                if (tActive) anyActive = true;
+                const tBtn = el('button', `act-pill${tActive ? ' active' : ''}`, '--test');
+                tBtn.type = 'button';
+                tBtn.dataset.action = 'toggle-test';
+                tBtn.dataset.nodeId = node.id;
+                tBtn.title = `单独运行此用例: --test ${tExpr}`;
+                acts.appendChild(tBtn);
             }
-            
-            this.showNotification(successMessage, 'success');
-            
-        } catch (error) {
-            console.log(`❌ [解析失败] 错误: ${error.message}`);
-            console.error('Excel解析失败:', error);
-            this.showNotification(`❌ Excel解析失败: ${error.message}`, 'error');
-            previewDiv.style.display = 'none';
+
+            if (anyActive) acts.classList.add('has-active');
+            right.appendChild(acts);
+
+            const cnt = el('span', 'row-counts');
+            if (node.type !== 'case') {
+                cnt.appendChild(el('span', node.ciCount > 0 ? 'cnt-nonzero' : '', String(node.ciCount)));
+                cnt.appendChild(document.createTextNode(' · '));
+                cnt.appendChild(el('span', node.regCount > 0 ? 'cnt-nonzero' : '', String(node.regCount)));
+                const dbgPart = node.debugCases > 0 ? `（另含 ${node.debugCases} 条 debug 已扣除）` : '';
+                cnt.title = `CI Night: ${node.ciCount} · Regression: ${node.regCount} 可执行用例${dbgPart}`;
+            } else {
+                cnt.textContent = `L${node.line}`;
+            }
+            right.appendChild(cnt);
+
+            row.appendChild(right);
+            return row;
         }
-    }
 
-    // 生成详细的Excel预览（集成调试工具的预览逻辑）
-    generateDetailedExcelPreview(data) {
-        const totalFeatures = data.featureGroups.reduce((sum, group) => sum + group.features.length, 0);
-        const totalSubFeatures = data.featureGroups.reduce((sum, group) => 
-            sum + group.features.reduce((subSum, feature) => 
-                subSum + (feature.subFeatures ? feature.subFeatures.length : 0), 0), 0);
+        /* ==================== Contextual Popover Actions (8.3.3 – 8.3.4) ==================== */
+        _collectSubtreeFeatureTags(node) {
+            const found = new Map();
+            const walk = (n) => {
+                if (n.type === 'case') return;
+                (n.ownFeatureTags || []).forEach(t => {
+                    const k = RF.normalizeRF(t);
+                    if (!found.has(k)) found.set(k, t);
+                });
+                (n.children || []).forEach(walk);
+            };
+            (node.children || []).forEach(walk);
+            return Array.from(found.values());
+        }
 
-        // 统计test_level信息
-        const testLevelCount = data.testLevels ? data.testLevels.length : 0;
-        
-        // 统计活跃的测试数据
-        let totalActiveTests = 0;
-        let totalEmptyTests = 0;
-        
-        if (data.testLevels) {
-            data.featureGroups.forEach(group => {
-                group.features.forEach(feature => {
-                    Object.keys(feature.tests).forEach(testLevel => {
-                        if (feature.tests[testLevel].isEmpty) {
-                            totalEmptyTests++;
-                        } else {
-                            totalActiveTests++;
-                        }
+        _findNearestScopeTags(node) {
+            let cur = node;
+            while (cur) {
+                if (cur.ownFeatureTags && cur.ownFeatureTags.length > 0) {
+                    return [...cur.ownFeatureTags];
+                }
+                cur = cur.parentId ? this.model.nodesById.get(cur.parentId) : null;
+            }
+            return [];
+        }
+
+        _comboHits(expr) {
+            const res = RF.evaluateRules(this.model, {
+                includes: [expr],
+                excludes: this.rules.excludes,
+                suites: [],
+                tests: [],
+                customArgs: []
+            });
+            return { count: res.matchedCount, suites: res.matchedSuitesCount };
+        }
+
+        _handleQuickLevel(nodeId, level, anchorEl) {
+            const node = this.model.nodesById.get(nodeId);
+            if (!node) return;
+            const ownF = node.ownFeatureTags || [];
+
+            if (ownF.length === 1) {
+                this._toggleRule('includes', `${level}AND${ownF[0]}`);
+                return;
+            }
+
+            if (ownF.length > 1) {
+                const options = ownF.map(tag => {
+                    const expr = `${level}AND${tag}`;
+                    const hit = this._comboHits(expr);
+                    return {
+                        code: expr,
+                        meta: `${hit.count} 用例 · ${hit.suites} Suite`,
+                        onSelect: () => this._toggleRule('includes', expr)
+                    };
+                });
+                UI.popover.open(anchorEl, {
+                    title: `${node.name} 并存多个特征 Tag`,
+                    subtitle: '兼容新旧自动化标签，请选择要组合的特征 Tag：',
+                    options
+                });
+                return;
+            }
+
+            if (node.type === 'file') {
+                const suiteExpr = this._shortSuiteExpr(node);
+                const options = [{
+                    code: `--suite ${suiteExpr}`,
+                    meta: `仅此文件 (${node.runnableCases} 用例)`,
+                    onSelect: () => this._addRule('suites', suiteExpr)
+                }];
+                this._findNearestScopeTags(node).forEach(st => {
+                    const expr = `${level}AND${st}`;
+                    const hit = this._comboHits(expr);
+                    options.push({
+                        code: expr,
+                        meta: `上级 Tag (${hit.count} 用例)`,
+                        onSelect: () => this._addRule('includes', expr)
                     });
-                    
-                    if (feature.subFeatures) {
-                        feature.subFeatures.forEach(subFeature => {
-                            Object.keys(subFeature.tests).forEach(testLevel => {
-                                if (subFeature.tests[testLevel].isEmpty) {
-                                    totalEmptyTests++;
-                                } else {
-                                    totalActiveTests++;
-                                }
-                            });
-                        });
+                });
+                UI.popover.open(anchorEl, {
+                    title: `${node.name} 无自有特征 Tag`,
+                    subtitle: '可按 --suite 精确运行此文件，或使用继承的上级 Tag：',
+                    options
+                });
+                return;
+            }
+
+            const childTags = this._collectSubtreeFeatureTags(node);
+            if (childTags.length > 0) {
+                const options = childTags.slice(0, 10).map(tag => {
+                    const expr = `${level}AND${tag}`;
+                    const hit = this._comboHits(expr);
+                    return {
+                        code: expr,
+                        meta: `${hit.count} 用例`,
+                        onSelect: () => this._addRule('includes', expr)
+                    };
+                });
+                options.push({
+                    code: '展开下级目录查看',
+                    meta: `${node.children.length} 项`,
+                    onSelect: () => {
+                        this.expandedIds.add(node.id);
+                        this._renderTree();
                     }
                 });
-            });
+                UI.popover.open(anchorEl, {
+                    title: `${node.name} 的特征 Tag 在下层`,
+                    subtitle: '下层发现以下特征 Tag，请选择：',
+                    options
+                });
+            } else {
+                const suiteExpr = this._shortSuiteExpr(node);
+                this._addRule('suites', suiteExpr);
+                UI.toast(`该目录无特征 Tag，已按 --suite ${suiteExpr} 添加`, 'info');
+            }
         }
 
-        let html = `
-            <div style="background: linear-gradient(135deg, #e8f5e9 0%, #f1f8e9 100%); padding: 15px; border-radius: 8px; margin-bottom: 15px;">
-                <h4 style="color: #2e7d32; margin-bottom: 10px;">
-                    <i class="fas fa-check-circle"></i> 解析成功！
-                </h4>
-                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: 10px; margin-bottom: 10px;">
-                    <div style="text-align: center; background: white; padding: 10px; border-radius: 6px; border-left: 4px solid #4caf50;">
-                        <div style="font-size: 1.2rem; font-weight: bold; color: #2e7d32;">${data.featureGroups.length}</div>
-                        <div style="font-size: 0.8rem; color: #666;">feature group</div>
-                    </div>
-                    <div style="text-align: center; background: white; padding: 10px; border-radius: 6px; border-left: 4px solid #2196f3;">
-                        <div style="font-size: 1.2rem; font-weight: bold; color: #1976d2;">${totalFeatures}</div>
-                        <div style="font-size: 0.8rem; color: #666;">feature tag</div>
-                    </div>
-                    <div style="text-align: center; background: white; padding: 10px; border-radius: 6px; border-left: 4px solid #ff9800;">
-                        <div style="font-size: 1.2rem; font-weight: bold; color: #f57c00;">${totalSubFeatures}</div>
-                        <div style="font-size: 0.8rem; color: #666;">sub feature tag</div>
-                    </div>
-                    ${testLevelCount > 0 ? `
-                        <div style="text-align: center; background: white; padding: 10px; border-radius: 6px; border-left: 4px solid #9c27b0;">
-                            <div style="font-size: 1.2rem; font-weight: bold; color: #7b1fa2;">${testLevelCount}</div>
-                            <div style="font-size: 0.8rem; color: #666;">测试级别</div>
-                        </div>
-                        <div style="text-align: center; background: white; padding: 10px; border-radius: 6px; border-left: 4px solid #4caf50;">
-                            <div style="font-size: 1.2rem; font-weight: bold; color: #2e7d32;">${totalActiveTests}</div>
-                            <div style="font-size: 0.8rem; color: #666;">活跃测试</div>
-                        </div>
-                        <div style="text-align: center; background: white; padding: 10px; border-radius: 6px; border-left: 4px solid #9e9e9e;">
-                            <div style="font-size: 1.2rem; font-weight: bold; color: #616161;">${totalEmptyTests}</div>
-                            <div style="font-size: 0.8rem; color: #666;">空测试</div>
-                        </div>
-                    ` : ''}
-                </div>
-                <div style="font-size: 0.9rem; color: #666;">
-                    <strong>数据来源：</strong>${data.source || 'Excel文件'} | 
-                    <strong>解析时间：</strong>${new Date().toLocaleString()}
-                </div>
-                ${testLevelCount > 0 ? `
-                    <div style="background: linear-gradient(135deg, #e3f2fd 0%, #bbdefb 100%); padding: 12px; border-radius: 8px; margin-top: 15px; border-left: 4px solid var(--info-color);">
-                        <strong>🏷️ 识别的测试级别 (${testLevelCount}个):</strong><br>
-                        <div style="margin-top: 8px; font-size: 0.9em;">
-                            ${data.testLevels.map(level => `<span style="background: white; padding: 3px 8px; border-radius: 12px; margin-right: 8px; display: inline-block; margin-bottom: 4px;">${level}</span>`).join('')}
-                        </div>
-                    </div>
-                ` : ''}
-            </div>
-            <div style="max-height: 300px; overflow-y: auto;">
-        `;
-        
-        data.featureGroups.forEach((group, groupIndex) => {
-            const groupSubFeatures = group.features.reduce((sum, f) => sum + (f.subFeatures ? f.subFeatures.length : 0), 0);
-            
-            html += `
-                <div style="background: white; border-radius: 8px; padding: 12px; margin-bottom: 10px; border-left: 4px solid #4caf50; box-shadow: 0 2px 4px rgba(0,0,0,0.1);">
-                    <div style="font-weight: bold; color: #2e7d32; margin-bottom: 8px;">
-                        <i class="fas fa-layer-group"></i> ${groupIndex + 1}. ${group.name}
-                        <span style="color: #666; font-weight: normal; font-size: 0.9rem;">(${group.features.length}个feature tag${groupSubFeatures > 0 ? ', ' + groupSubFeatures + '个sub feature tag' : ''})</span>
-                    </div>
-            `;
-            
-            group.features.forEach((feature, featureIndex) => {
-                html += `
-                    <div style="background: #f8f9fa; border-radius: 6px; padding: 8px; margin: 5px 0; border-left: 3px solid #2196f3;">
-                        <div style="font-weight: 500; color: #1976d2;">
-                            <i class="fas fa-cog"></i> ${feature.name}
-                            ${feature.owner ? `<span style="color: #666; font-size: 0.8rem;">(${feature.owner})</span>` : ''}
-                        </div>
-                `;
-                
-                // 显示test_level信息
-                if (data.testLevels && feature.tests) {
-                    html += `<div style="margin-top: 5px; font-size: 0.8rem;">`;
-                    data.testLevels.forEach(testLevel => {
-                        const testData = feature.tests[testLevel];
-                        if (testData) {
-                            const icon = testData.isEmpty ? '⚫' : '●';
-                            const style = testData.isEmpty ? 'color: #999; opacity: 0.6;' : 'color: #6c757d;';
-                            const confidenceInfo = testData.confidence && !testData.isEmpty ? ` (${testData.confidence})` : '';
-                            html += `<span style="${style}">${icon} ${testLevel}: ${testData.time}min${confidenceInfo}</span> `;
-                        }
+        _handleTagClick(tag, nodeId, anchorEl, shiftKey) {
+            const baseMode = this.composer.getRuleMode();
+            const effectiveMode = shiftKey
+                ? (baseMode === 'exclude' ? 'include' : 'exclude')
+                : baseMode;
+
+            if (effectiveMode === 'exclude') {
+                this._toggleRule('excludes', tag);
+                return;
+            }
+
+            const cat = RF.classifyTag(tag, this.model.taxonomy);
+            const normTag = RF.normalizeRF(tag);
+            const info = this.model.tagIndex.get(normTag);
+            const node = this.model.nodesById.get(nodeId);
+
+            if (cat === 'feature' && info && info.topSuites.size > 1 && node) {
+                const scopes = [];
+                const pushScope = (t) => {
+                    const nk = RF.normalizeRF(t);
+                    if (nk !== normTag && !scopes.some(x => RF.normalizeRF(x) === nk)) {
+                        scopes.push(t);
+                    }
+                };
+                this._findNearestScopeTags(node).forEach(pushScope);
+                const topSuite = this.model.rootNodes.find(s => s.name === node.topSuiteName);
+                if (topSuite) {
+                    (topSuite.ownFeatureTags || []).forEach(pushScope);
+                }
+
+                const topScopes = scopes.slice(0, 4);
+                if (topScopes.length > 0) {
+                    const gHit = this._comboHits(tag);
+                    const options = [{
+                        code: tag,
+                        meta: `全局跨 ${info.topSuites.size} Suite (${gHit.count} 用例)`,
+                        onSelect: () => this._toggleRule('includes', tag)
+                    }];
+                    topScopes.forEach(st => {
+                        const expr = `${st}AND${tag}`;
+                        const h = this._comboHits(expr);
+                        options.push({
+                            code: expr,
+                            meta: `限定于 ${st} (${h.count} 用例)`,
+                            onSelect: () => this._addRule('includes', expr)
+                        });
                     });
-                    html += `</div>`;
+                    UI.popover.open(anchorEl, {
+                        title: `跨套件标签 "${tag}"`,
+                        subtitle: `该 Tag 出现在 ${info.topSuites.size} 个一级 Suite，请选择范围：`,
+                        options
+                    });
+                    return;
+                }
+            }
+
+            this._toggleRule('includes', tag);
+        }
+
+        /* ==================== Rule Mutations & Recompute ==================== */
+        _ingestSingleRuleSilent(rawText) {
+            const trimmed = String(rawText || '').trim();
+            if (!trimmed) return false;
+
+            const m = trimmed.match(/^(--include|-i|--exclude|-e|--suite|-s|--test|-t)\s+(.+)$/i);
+            if (m) {
+                const flag = m[1].toLowerCase();
+                let val = m[2].trim();
+                if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+                    val = val.slice(1, -1);
+                }
+                if (!val) return false;
+                let bucket = 'includes';
+                if (flag === '--exclude' || flag === '-e') bucket = 'excludes';
+                else if (flag === '--suite' || flag === '-s') bucket = 'suites';
+                else if (flag === '--test' || flag === '-t') bucket = 'tests';
+                if (this.rules[bucket].includes(val)) return false;
+                this.rules[bucket].push(val);
+                return true;
+            }
+
+            if (trimmed.startsWith('-')) {
+                if (this.rules.customArgs.includes(trimmed)) return false;
+                this.rules.customArgs.push(trimmed);
+                return true;
+            }
+
+            // Verbatim include expression (never simplify ci_nightANDci_night!)
+            if (this.rules.includes.includes(trimmed)) return false;
+            this.rules.includes.push(trimmed);
+            return true;
+        }
+
+        _commitComposerRule(rawText) {
+            if (this._ingestSingleRuleSilent(rawText)) {
+                this._recomputeAndRender(true);
+            }
+        }
+
+        _commitComposerBatch(lines) {
+            let added = 0;
+            let skipped = 0;
+            (lines || []).forEach(line => {
+                const cleaned = String(line || '').trim();
+                if (!cleaned) return;
+                if (this._ingestSingleRuleSilent(cleaned)) added += 1;
+                else skipped += 1;
+            });
+            if (added > 0) {
+                this._recomputeAndRender(true);
+            }
+            return { added, skipped };
+        }
+
+        _applySnippet(snp) {
+            if (!snp || !Array.isArray(snp.args)) return;
+            const { added, skipped } = this._commitComposerBatch(snp.args);
+            UI.toast(skipped > 0 ? `已加入 ${added} 条，跳过 ${skipped} 条重复` : `已加入 ${added} 条`, 'info');
+        }
+
+        _renderSnippetBar() {
+            const bar = this.els.snippetBar;
+            const moreBtn = this.els.btnSnippetMore;
+            if (!bar || !moreBtn) return;
+
+            Array.from(bar.children).forEach(ch => {
+                if (ch !== moreBtn) ch.remove();
+            });
+
+            if (!this.snippets.length) {
+                bar.hidden = true;
+                moreBtn.hidden = true;
+                return;
+            }
+
+            bar.hidden = false;
+            if (this.snippetsSource === 'cache') {
+                bar.title = this.snippetsErrorStatus === 404
+                    ? '后端服务版本未更新（缺少 /loadSnippets 接口）：显示的是上次缓存的常用参数组'
+                    : '服务器不可用：显示的是上次缓存的常用参数组';
+            } else {
+                bar.title = '';
+            }
+
+            bar.insertBefore(el('span', 'snippet-sep'), moreBtn);
+            bar.insertBefore(el('span', 'snippet-label', '常用：'), moreBtn);
+
+            const direct = this.snippets.slice(0, 3);
+            direct.forEach(snp => {
+                const wrap = el('span', 'snippet-wrap');
+                const btn = el('button', 'preset-pill snippet-pill', truncateSnippetName(snp.name));
+                btn.type = 'button';
+                btn.dataset.snippetId = snp.id;
+                btn.title = formatSnippetTitle(snp);
+                btn.addEventListener('click', () => this._applySnippet(snp));
+                wrap.appendChild(btn);
+                bar.insertBefore(wrap, moreBtn);
+            });
+
+            const rest = this.snippets.slice(3);
+            moreBtn.hidden = rest.length === 0;
+        }
+
+        /* ==================== Team Editable Quick Presets (Section 19.4) ==================== */
+        _getBuiltinQuickPresets() {
+            const list = Array.isArray(CONFIG.defaultQuickPresets) ? CONFIG.defaultQuickPresets : [];
+            return deepClone(list);
+        }
+
+        _getEffectiveQuickPresets() {
+            if (this.quickPresetsSec && Array.isArray(this.quickPresetsSec.value)) {
+                return this.quickPresetsSec.value;
+            }
+            return this._getBuiltinQuickPresets();
+        }
+
+        _formatPresetLabel(expr) {
+            return '+ ' + String(expr || '').replace(/AND/g, '&');
+        }
+
+        _renderQuickPresetsBar() {
+            const pBox = this.els.composerPresets;
+            if (!pBox) return;
+            Array.from(pBox.querySelectorAll('.preset-quick')).forEach(n => n.remove());
+
+            const editBtn = this.els.btnEditPresets;
+            const anchor = editBtn || this.els.snippetBar || null;
+            const effective = this._getEffectiveQuickPresets();
+
+            effective.forEach(item => {
+                const expr = String((item && item.expr) || '').trim();
+                if (!expr) return;
+                const active = this.rules.includes.includes(expr);
+                const btn = el('button', `preset-pill preset-quick${active ? ' active' : ''}`, this._formatPresetLabel(expr));
+                btn.type = 'button';
+                btn.dataset.presetExpr = expr;
+                btn.addEventListener('click', () => this._toggleRule('includes', expr));
+                pBox.insertBefore(btn, anchor);
+            });
+
+            if (editBtn) {
+                const editable = this.settingsSource === 'server';
+                editBtn.disabled = !editable;
+                if (!editable) {
+                    editBtn.title = this.settingsErrorStatus === 404
+                        ? '后端服务版本未更新（缺少 /loadSettings 接口），请更新并重启 server/api_server.py'
+                        : '服务器不可用，无法编辑团队默认设置';
+                } else if (this.quickPresetsSec && this.quickPresetsSec.revision > 0) {
+                    editBtn.title =
+                        `编辑快捷预设（全组共用）\n` +
+                        `最后修改：${this.quickPresetsSec.updatedBy || '匿名'} · ${UI.shortDateTime(this.quickPresetsSec.updatedAt)}\n` +
+                        `原因：${this.quickPresetsSec.reason || ''}`;
                 } else {
-                    // 兼容老格式
-                    html += `<div style="font-size: 0.8rem; color: #666; margin-top: 3px;">
-                        CI: ${feature.tests.ci_night ? feature.tests.ci_night.time : 'N/A'}min | 
-                        Regression: ${feature.tests.regression ? feature.tests.regression.time : 'N/A'}min
-                    </div>`;
+                    editBtn.title = '编辑快捷预设（全组共用，当前为内置默认）';
                 }
-                
-                if (feature.subFeatures && feature.subFeatures.length > 0) {
-                    feature.subFeatures.forEach(subFeature => {
-                        html += `
-                            <div style="background: #e3f2fd; border-radius: 4px; padding: 6px; margin: 3px 0 3px 20px; border-left: 2px solid #ff9800; font-size: 0.9em;">
-                                <i class="fas fa-angle-right" style="color: #ff9800;"></i> ${subFeature.name}
-                                ${subFeature.owner ? `<span style="color: #666; font-size: 0.8rem;">(${subFeature.owner})</span>` : ''}
-                        `;
-                        
-                        // 子功能的test_level信息
-                        if (data.testLevels && subFeature.tests) {
-                            html += `<div style="margin-top: 3px; font-size: 0.75rem;">`;
-                            data.testLevels.forEach(testLevel => {
-                                const testData = subFeature.tests[testLevel];
-                                if (testData) {
-                                    const icon = testData.isEmpty ? '⚫' : '●';
-                                    const style = testData.isEmpty ? 'color: #999; opacity: 0.6;' : 'color: #6c757d;';
-                                    const confidenceInfo = testData.confidence && !testData.isEmpty ? ` (${testData.confidence})` : '';
-                                    html += `<span style="${style}">${icon} ${testLevel}: ${testData.time}min${confidenceInfo}</span> `;
-                                }
+            }
+        }
+
+        _inspectPresetExpr(rawExpr) {
+            const expr = String(rawExpr || '').trim();
+            if (!expr || /\s/.test(expr) || expr.startsWith('-')) {
+                return { hitText: '', warnings: [] };
+            }
+
+            let hitText = '';
+            let matchedCount = null;
+            if (this.model) {
+                const evalRes = RF.evaluateRules(this.model, {
+                    includes: [expr],
+                    excludes: [],
+                    suites: [],
+                    tests: [],
+                    customArgs: []
+                });
+                matchedCount = evalRes.matchedCount;
+                hitText = `${matchedCount} 用例`;
+            }
+
+            const warnings = [];
+            if (this.model && matchedCount === 0) {
+                warnings.push('当前快照命中 0 条可执行用例');
+            }
+
+            const parts = expr.split(/AND|OR|NOT|&/).map(s => s.trim()).filter(Boolean);
+            const envPart = parts.find(seg => RF.classifyTag(seg, TAX) === 'env');
+            if (envPart) {
+                warnings.push(`包含环境约束 Tag ${envPart}（各测试床已默认配置），请确认已通知团队`);
+            }
+            const hasDebug = parts.some(seg => RF.classifyTag(seg, TAX) === 'debug');
+            if (hasDebug) {
+                warnings.push('包含 debug（流水线默认跳过 debug 用例），请确认已通知团队');
+            }
+
+            return { hitText, warnings };
+        }
+
+        _openEditPresetsDialog() {
+            if (this.settingsSource !== 'server') return;
+
+            let baseRevision = (this.quickPresetsSec && typeof this.quickPresetsSec.revision === 'number')
+                ? this.quickPresetsSec.revision
+                : 0;
+            let rows = this._getEffectiveQuickPresets().map(p => ({ expr: String((p && p.expr) || '') }));
+            let conflictReloadMode = false;
+            let dlgRef = null;
+
+            const intro = el('div', 'field-note', '快捷预设为全组共用，保存后所有人刷新页面即可看到。');
+            const listWrap = el('div', 'settings-editor-list');
+
+            const toolbar = el('div', 'settings-editor-toolbar');
+            const addBtn = el('button', 'btn-secondary', '＋ 添加预设');
+            addBtn.type = 'button';
+            const maxNote = el('span', 'field-note', '（最多 8 个）');
+            toolbar.appendChild(addBtn);
+            toolbar.appendChild(maxNote);
+
+            const auditGrid = el('div', 'settings-audit-grid');
+            const modGroup = el('div', 'field-group');
+            modGroup.appendChild(el('label', 'field-label', '修改人 *'));
+            const modInput = el('input', 'field-input');
+            modInput.type = 'text';
+            modInput.maxLength = 40;
+            modInput.placeholder = '姓名或工号';
+            modInput.value = UI.storage.getString('lastModifierName', '');
+            modGroup.appendChild(modInput);
+
+            const rsnGroup = el('div', 'field-group');
+            rsnGroup.appendChild(el('label', 'field-label', '原因 *'));
+            const rsnInput = el('input', 'field-input');
+            rsnInput.type = 'text';
+            rsnInput.maxLength = 200;
+            rsnInput.placeholder = '说明新增、删除或调序原因';
+            rsnGroup.appendChild(rsnInput);
+
+            auditGrid.appendChild(modGroup);
+            auditGrid.appendChild(rsnGroup);
+
+            const errorLine = el('div', 'settings-error-line');
+            errorLine.hidden = true;
+
+            const renderRows = (focusIndex) => {
+                listWrap.textContent = '';
+                if (rows.length === 0) {
+                    listWrap.appendChild(el('div', 'field-note', '当前无快捷预设，可点击「＋ 添加预设」或直接保存清空。'));
+                } else {
+                    rows.forEach((rowObj, idx) => {
+                        const itemWrap = el('div', 'preset-edit-item');
+                        const rowEl = el('div', 'preset-edit-row');
+
+                        rowEl.appendChild(el('span', 'preset-row-idx', String(idx + 1)));
+
+                        const inp = el('input', 'field-input mono');
+                        inp.type = 'text';
+                        inp.style.flex = '1';
+                        inp.maxLength = 200;
+                        inp.autocomplete = 'off';
+                        inp.spellcheck = false;
+                        inp.placeholder = '如 VDP_CI 或 ci_nightANDdata1';
+                        inp.value = rowObj.expr;
+
+                        const hitSpan = el('span', 'preset-row-hit');
+                        const warnWrap = el('div', '');
+
+                        const syncMeta = () => {
+                            const info = this._inspectPresetExpr(rowObj.expr);
+                            hitSpan.textContent = info.hitText;
+                            warnWrap.textContent = '';
+                            info.warnings.forEach(w => {
+                                warnWrap.appendChild(el('div', 'settings-warn-line', `⚠ ${w}`));
                             });
-                            html += `</div>`;
-                        } else {
-                            // 兼容老格式
-                            html += `<div style="font-size: 0.8rem; color: #666;">
-                                CI: ${subFeature.tests.ci_night ? subFeature.tests.ci_night.time : 'N/A'}min | 
-                                Regression: ${subFeature.tests.regression ? subFeature.tests.regression.time : 'N/A'}min
-                            </div>`;
+                        };
+
+                        inp.addEventListener('input', () => {
+                            rowObj.expr = inp.value;
+                            if (!conflictReloadMode) errorLine.hidden = true;
+                            syncMeta();
+                        });
+
+                        const moveBox = el('span', 'row-move-btns');
+                        const upBtn = el('button', 'btn-row-act', '↑');
+                        upBtn.type = 'button';
+                        upBtn.title = '上移';
+                        upBtn.disabled = idx === 0;
+                        upBtn.addEventListener('click', () => {
+                            if (idx <= 0) return;
+                            const tmp = rows[idx - 1];
+                            rows[idx - 1] = rows[idx];
+                            rows[idx] = tmp;
+                            renderRows(idx - 1);
+                        });
+
+                        const downBtn = el('button', 'btn-row-act', '↓');
+                        downBtn.type = 'button';
+                        downBtn.title = '下移';
+                        downBtn.disabled = idx === rows.length - 1;
+                        downBtn.addEventListener('click', () => {
+                            if (idx >= rows.length - 1) return;
+                            const tmp = rows[idx + 1];
+                            rows[idx + 1] = rows[idx];
+                            rows[idx] = tmp;
+                            renderRows(idx + 1);
+                        });
+
+                        const rmBtn = el('button', 'btn-row-act', '×');
+                        rmBtn.type = 'button';
+                        rmBtn.title = '删除此行';
+                        rmBtn.addEventListener('click', () => {
+                            rows.splice(idx, 1);
+                            renderRows();
+                        });
+
+                        moveBox.appendChild(upBtn);
+                        moveBox.appendChild(downBtn);
+                        moveBox.appendChild(rmBtn);
+
+                        rowEl.appendChild(inp);
+                        rowEl.appendChild(hitSpan);
+                        rowEl.appendChild(moveBox);
+
+                        itemWrap.appendChild(rowEl);
+                        itemWrap.appendChild(warnWrap);
+                        listWrap.appendChild(itemWrap);
+
+                        syncMeta();
+
+                        if (focusIndex === idx) {
+                            setTimeout(() => inp.focus(), 0);
                         }
-                        
-                        html += `</div>`;
                     });
                 }
-                
-                html += `</div>`;
+                addBtn.disabled = rows.length >= 8;
+            };
+
+            addBtn.addEventListener('click', () => {
+                if (rows.length >= 8) return;
+                rows.push({ expr: '' });
+                if (!conflictReloadMode) errorLine.hidden = true;
+                renderRows(rows.length - 1);
             });
-            
-            html += `</div>`;
-        });
-        
-        html += `</div>`;
-        return html;
-    }
 
-    convertExcelToFeatureData(excelData) {
-        console.log('🔄 [数据转换] 开始转换Excel数据为功能数据结构...');
-        
-        if (!excelData || excelData.length < 3) {
-            throw new Error('Excel数据为空或格式不正确，至少需要3行（两行表头+数据行）');
-        }
+            renderRows();
 
-        // 分析表头结构（第一行和第二行）
-        const firstRow = excelData[0].map(h => {
-            if (h === null || h === undefined || h === '') return '';
-            return h.toString().trim();
-        });
-        
-        const secondRow = excelData[1].map(h => {
-            if (h === null || h === undefined || h === '') return '';
-            return h.toString().toLowerCase().trim();
-        });
-
-        console.log(`📋 [表头解析] 第一行表头: ${firstRow.join(' | ')}`);
-        console.log(`📋 [表头解析] 第二行表头: ${secondRow.join(' | ')}`);
-
-        // 识别基础列 - 在第一行表头中寻找
-        const firstRowLower = firstRow.map(h => h.toLowerCase().trim());
-        const basicColumns = {
-            featureGroup: this.findExactColumnIndex(firstRowLower, ['feature group', 'featuregroup']),
-            featureTag: this.findExactColumnIndex(firstRowLower, ['feature tag', 'featuretag']),
-            subFeatureTag: this.findExactColumnIndex(firstRowLower, ['sub feature tag', 'subfeaturetag']),
-            suiteName: this.findExactColumnIndex(firstRowLower, ['suite name', 'suitename']),
-            owner: this.findExactColumnIndex(firstRowLower, ['owner']),
-            remark: this.findExactColumnIndex(firstRowLower, ['remark'])
-        };
-
-        console.log(`🗂️ [列映射] Feature Group: ${basicColumns.featureGroup}, Feature Tag: ${basicColumns.featureTag}, Sub Feature Tag: ${basicColumns.subFeatureTag}`);
-        console.log(`🗂️ [列映射] Suite Name: ${basicColumns.suiteName}, Owner: ${basicColumns.owner}, Remark: ${basicColumns.remark}`);
-
-        if (basicColumns.featureGroup === -1) throw new Error('未找到 "Feature Group" 列');
-        if (basicColumns.featureTag === -1) throw new Error('未找到 "Feature Tag" 列');
-
-        // 动态识别test_level结构
-        const testLevels = this.identifyTestLevels(firstRow, secondRow, basicColumns);
-        console.log(`🏷️ [测试级别识别] 识别到 ${testLevels.length} 个test_level: ${testLevels.map(tl => tl.name).join(', ')}`);
-
-        // 处理数据行
-        const groupsMap = new Map();
-        let processedRows = 0;
-        let subFeatureCount = 0;
-        let currentFeatureGroup = '';
-        let currentFeatureTag = '';
-        
-        // 从第3行开始处理数据（跳过两行表头）
-        for (let i = 2; i < excelData.length; i++) {
-            const row = excelData[i];
-            if (!row || row.length === 0) continue;
-
-            try {
-                let featureGroupName = this.getCellValue(row, basicColumns.featureGroup);
-                let featureTagName = this.getCellValue(row, basicColumns.featureTag);
-                const subFeatureTagName = this.getCellValue(row, basicColumns.subFeatureTag);
-                const suiteName = this.getCellValue(row, basicColumns.suiteName);
-                const owner = this.getCellValue(row, basicColumns.owner);
-                const remark = this.getCellValue(row, basicColumns.remark);
-
-                console.log(`📍 [行数据调试] 第 ${i + 1} 行: Group="${featureGroupName}" Tag="${featureTagName}" SubTag="${subFeatureTagName}" Suite="${suiteName}" Owner="${owner}"`);
-
-                // 处理合并单元格
-                if (!featureGroupName && featureTagName && currentFeatureGroup) {
-                    featureGroupName = currentFeatureGroup;
-                    console.log(`🔗 [合并单元格处理] 第 ${i + 1} 行: 使用上级功能组 "${currentFeatureGroup}"`);
-                } else if (featureGroupName) {
-                    currentFeatureGroup = featureGroupName;
-                }
-
-                // 处理子功能行
-                if (!featureGroupName && !featureTagName && subFeatureTagName && currentFeatureGroup && currentFeatureTag) {
-                    featureGroupName = currentFeatureGroup;
-                    featureTagName = currentFeatureTag;
-                    console.log(`🔀 [子功能行处理] 第 ${i + 1} 行: 检测到子功能行，使用功能组 "${currentFeatureGroup}" 和功能标签 "${currentFeatureTag}"`);
-                } else if (featureTagName) {
-                    currentFeatureTag = featureTagName;
-                }
-
-                if (!featureGroupName || !featureTagName) {
-                    console.log(`⚠️ [行跳过] 第 ${i + 1} 行: 缺少必需字段，跳过处理`);
-                    continue;
-                }
-
-                // 解析每个test_level的数据
-                const testsData = {};
-                for (const testLevel of testLevels) {
-                    const testData = this.extractTestLevelData(row, testLevel);
-                    testsData[testLevel.name] = testData;
-                    
-                    if (testData.description) {
-                        console.log(`🎯 [测试数据提取] ${testLevel.name}: "${testData.description}" (${testData.time}min, ${testData.qty}cases, ${testData.confidence})`);
-                    } else {
-                        console.log(`⚪ [测试数据提取] ${testLevel.name}: 空数据`);
-                    }
-                }
-
-                // 创建功能组
-                if (!groupsMap.has(featureGroupName)) {
-                    groupsMap.set(featureGroupName, {
-                        id: this.generateId(featureGroupName),
-                        name: featureGroupName,
-                        description: '',
-                        features: new Map()
-                    });
-                    console.log(`✅ [功能组创建] 创建功能组: ${featureGroupName}`);
-                }
-
-                const group = groupsMap.get(featureGroupName);
-
-                // 创建或更新功能
-                if (!group.features.has(featureTagName)) {
-                    group.features.set(featureTagName, {
-                        id: this.generateId(featureTagName),
-                        name: featureTagName,
-                        suiteName: suiteName,
-                        owner: owner,
-                        remark: remark,
-                        tests: testsData,
-                        subFeatures: []
-                    });
-                    console.log(`✅ [功能创建] 创建功能: ${featureTagName}`);
-                }
-
-                const feature = group.features.get(featureTagName);
-
-                // 处理子功能
-                if (subFeatureTagName) {
-                    const subFeature = {
-                        id: this.generateId(`${featureTagName}_${subFeatureTagName}`),
-                        name: subFeatureTagName,
-                        suiteName: suiteName,
-                        owner: owner,
-                        remark: remark,
-                        tests: testsData
-                    };
-
-                    const existingSubFeature = feature.subFeatures.find(sf => sf.name === subFeatureTagName);
-                    if (!existingSubFeature) {
-                        feature.subFeatures.push(subFeature);
-                        subFeatureCount++;
-                        console.log(`✅ [子功能创建] 创建子功能: ${subFeatureTagName} (属于 ${featureTagName})`);
-                    }
-                }
-
-                processedRows++;
-
-            } catch (error) {
-                console.log(`❌ [行处理错误] 第 ${i + 1} 行处理失败: ${error.message}`);
-            }
-        }
-
-        const featureGroups = Array.from(groupsMap.values()).map(group => ({
-            ...group,
-            features: Array.from(group.features.values())
-        }));
-
-        const result = {
-            featureGroups: featureGroups,
-            testLevels: testLevels.map(tl => tl.name),
-            source: 'Excel解析 - 增强版',
-            lastUpdated: new Date().toISOString()
-        };
-
-        console.log(`✅ [转换完成] 处理了 ${processedRows} 行数据，创建了 ${groupsMap.size} 个功能组，${subFeatureCount} 个子功能`);
-        return result;
-    }
-
-    // 动态识别test_level的方法
-    identifyTestLevels(firstRow, secondRow, basicColumns) {
-        const testLevels = [];
-        const testLevelNames = new Set();
-        
-        // 寻找test_level区域（从基础列之后开始，到remark之前）
-        let startCol = Math.max(
-            basicColumns.featureGroup,
-            basicColumns.featureTag,
-            basicColumns.subFeatureTag,
-            basicColumns.suiteName || -1,
-            basicColumns.owner || -1
-        ) + 1;
-        
-        let endCol = basicColumns.remark !== -1 ? basicColumns.remark : firstRow.length;
-
-        console.log(`🔍 [测试级别范围] 搜索范围: 列 ${startCol} 到 ${endCol}`);
-
-        // 在第一行中寻找test_level名称
-        for (let i = startCol; i < endCol; i++) {
-            const cellValue = firstRow[i];
-            if (cellValue && cellValue.trim() && !testLevelNames.has(cellValue.trim())) {
-                // 检查是否有对应的4列属性
-                const hasValidStructure = this.validateTestLevelStructure(secondRow, i);
-                if (hasValidStructure) {
-                    const testLevelName = cellValue.trim().toLowerCase().replace(/\s+/g, '_');
-                    testLevels.push({
-                        name: testLevelName,
-                        originalName: cellValue.trim(),
-                        startColumn: i,
-                        columns: {
-                            description: i,
-                            qty: i + 1,
-                            time: i + 2,
-                            confidence: i + 3
+            dlgRef = UI.dialog.open({
+                title: '编辑快捷预设',
+                width: 560,
+                body: [intro, listWrap, toolbar, auditGrid, errorLine],
+                leftActions: [
+                    {
+                        label: '恢复内置默认',
+                        keepOpen: true,
+                        onClick: () => {
+                            rows = this._getBuiltinQuickPresets().map(p => ({ expr: String((p && p.expr) || '') }));
+                            if (!conflictReloadMode) errorLine.hidden = true;
+                            renderRows();
+                            return false;
                         }
-                    });
-                    testLevelNames.add(cellValue.trim());
-                    console.log(`🎯 [测试级别发现] 发现test_level: "${cellValue.trim()}" 起始列: ${i}`);
+                    },
+                    {
+                        label: '修改记录',
+                        keepOpen: true,
+                        onClick: () => {
+                            UI.settingsHistoryDialog({
+                                title: '快捷预设修改记录',
+                                history: this.settingsHistory,
+                                section: 'quickPresets',
+                                sectionLabel: '快捷预设'
+                            });
+                            return false;
+                        }
+                    }
+                ],
+                actions: [
+                    { label: '取消', kind: 'secondary' },
+                    {
+                        label: '保存',
+                        kind: 'primary',
+                        keepOpen: true,
+                        onClick: async () => {
+                            if (conflictReloadMode) {
+                                if (dlgRef && dlgRef.primaryBtn) dlgRef.primaryBtn.disabled = true;
+                                try {
+                                    const fresh = await this.api.loadSettings();
+                                    if (fresh.source !== 'server') {
+                                        errorLine.textContent = '重新载入失败：服务器当前不可用';
+                                        errorLine.hidden = false;
+                                        return false;
+                                    }
+                                    this.quickPresetsSec = fresh.sections.quickPresets || null;
+                                    this.settingsHistory = Array.isArray(fresh.history) ? fresh.history : [];
+                                    this.settingsSource = 'server';
+                                    this._renderQuickPresetsBar();
+
+                                    baseRevision = this.quickPresetsSec ? (this.quickPresetsSec.revision || 0) : 0;
+                                    rows = this._getEffectiveQuickPresets().map(p => ({ expr: String((p && p.expr) || '') }));
+                                    conflictReloadMode = false;
+                                    errorLine.hidden = true;
+                                    if (dlgRef && dlgRef.primaryBtn) {
+                                        dlgRef.primaryBtn.textContent = '保存';
+                                        dlgRef.primaryBtn.title = '';
+                                    }
+                                    renderRows();
+                                    UI.toast('已重新载入最新快捷预设', 'info');
+                                } finally {
+                                    if (dlgRef && dlgRef.primaryBtn) dlgRef.primaryBtn.disabled = false;
+                                }
+                                return false;
+                            }
+
+                            const seenRow = new Map();
+                            for (let i = 0; i < rows.length; i += 1) {
+                                const n = i + 1;
+                                const trimmed = String(rows[i].expr || '').trim();
+                                if (!trimmed) {
+                                    errorLine.textContent = `第 ${n} 行为空`;
+                                    errorLine.hidden = false;
+                                    return false;
+                                }
+                                if (/\s/.test(trimmed)) {
+                                    errorLine.textContent = `第 ${n} 行不能包含空格`;
+                                    errorLine.hidden = false;
+                                    return false;
+                                }
+                                if (trimmed.startsWith('-')) {
+                                    errorLine.textContent = `第 ${n} 行只需填写 Tag 表达式，不要加 --include`;
+                                    errorLine.hidden = false;
+                                    return false;
+                                }
+                                if (seenRow.has(trimmed)) {
+                                    errorLine.textContent = `第 ${n} 行与第 ${seenRow.get(trimmed)} 行重复`;
+                                    errorLine.hidden = false;
+                                    return false;
+                                }
+                                seenRow.set(trimmed, n);
+                            }
+
+                            const modVal = modInput.value.trim();
+                            const rsnVal = rsnInput.value.trim();
+                            if (!modVal || !rsnVal) {
+                                errorLine.textContent = '请填写修改人和原因';
+                                errorLine.hidden = false;
+                                return false;
+                            }
+
+                            const payload = {
+                                section: 'quickPresets',
+                                value: rows.map(r => ({ expr: r.expr.trim() })),
+                                baseRevision,
+                                modifier: modVal,
+                                reason: rsnVal
+                            };
+                            if (baseRevision === 0) {
+                                payload.previousValue = this._getBuiltinQuickPresets();
+                            }
+
+                            if (dlgRef && dlgRef.primaryBtn) dlgRef.primaryBtn.disabled = true;
+                            try {
+                                const res = await this.api.saveSettings(payload);
+                                UI.storage.setString('lastModifierName', modVal);
+                                this.quickPresetsSec = {
+                                    revision: res.revision,
+                                    updatedAt: res.updatedAt,
+                                    updatedBy: res.updatedBy,
+                                    reason: res.reason,
+                                    value: res.value
+                                };
+                                if (Array.isArray(res.history)) {
+                                    this.settingsHistory = res.history;
+                                }
+                                this._renderQuickPresetsBar();
+                                UI.toast('快捷预设已更新', 'success');
+                                UI.dialog.close();
+                                return true;
+                            } catch (err) {
+                                if (err && err.status === 409) {
+                                    const cur = err.current || {};
+                                    const who = cur.updatedBy || '其他成员';
+                                    const when = UI.shortDateTime(cur.updatedAt) || '刚刚';
+                                    const why = cur.reason || '未填写';
+                                    errorLine.textContent = `${who} 于 ${when} 已修改快捷预设（原因：${why}），为避免覆盖，请重新载入后再编辑（点击下方按钮重新载入将放弃本次修改）`;
+                                    errorLine.hidden = false;
+                                    conflictReloadMode = true;
+                                    if (dlgRef && dlgRef.primaryBtn) {
+                                        dlgRef.primaryBtn.textContent = '重新载入最新';
+                                        dlgRef.primaryBtn.title = '重新从服务器拉取最新版本，本次未保存的修改会丢失';
+                                    }
+                                    return false;
+                                }
+                                errorLine.textContent = (err && err.message) ? err.message : '保存失败，请检查服务器连接';
+                                errorLine.hidden = false;
+                                return false;
+                            } finally {
+                                if (dlgRef && dlgRef.primaryBtn) dlgRef.primaryBtn.disabled = false;
+                            }
+                        }
+                    }
+                ]
+            });
+        }
+
+        _removeLastRuleToken() {
+            for (const bucket of ['customArgs', 'tests', 'suites', 'excludes', 'includes']) {
+                if (this.rules[bucket].length > 0) {
+                    this.rules[bucket].pop();
+                    this._recomputeAndRender(true);
+                    return;
                 }
             }
         }
 
-        return testLevels;
-    }
-
-    // 验证test_level结构的方法
-    validateTestLevelStructure(secondRow, startCol) {
-        const expectedAttrs = ['test des.', 'test qty', 'test time', 'confidence'];
-        
-        for (let i = 0; i < 4; i++) {
-            const colIndex = startCol + i;
-            if (colIndex >= secondRow.length) return false;
-            
-            const cellValue = secondRow[colIndex];
-            if (!cellValue) return false;
-            
-            const found = expectedAttrs.some(attr => 
-                cellValue.includes(attr) || 
-                cellValue.includes(attr.replace('.', '').replace(' ', ''))
-            );
-            
-            if (!found) {
-                console.log(`⚠️ [结构验证] 列 ${colIndex} ("${cellValue}") 不匹配预期属性`);
-                return false;
+        _addRule(bucket, value) {
+            const val = String(value || '').trim();
+            if (!val) return;
+            if (!this.rules[bucket].includes(val)) {
+                this.rules[bucket].push(val);
+                this._recomputeAndRender(true);
             }
         }
-        
-        return true;
-    }
 
-    // 提取test_level数据的方法
-    extractTestLevelData(row, testLevel) {
-        const description = this.getCellValue(row, testLevel.columns.description);
-        const qty = this.parseNumber(this.getCellValue(row, testLevel.columns.qty));
-        const time = this.parseTime(this.getCellValue(row, testLevel.columns.time));
-        const confidence = this.getCellValue(row, testLevel.columns.confidence);
-        
-        // 判断是否为空数据：描述为空或时间为0
-        const isEmpty = !description || time === 0;
-        
-        return {
-            description: description,
-            qty: qty,
-            time: time,
-            confidence: confidence,
-            isEmpty: isEmpty
-        };
-    }
-
-    // 精确列索引查找
-    findExactColumnIndex(headers, searchTerms) {
-        for (const term of searchTerms) {
-            const index = headers.findIndex(h => h && h.toLowerCase().trim() === term.toLowerCase());
-            if (index !== -1) return index;
+        _removeRule(bucket, value) {
+            this.rules[bucket] = this.rules[bucket].filter(v => v !== value);
+            this._recomputeAndRender(true);
         }
-        // 如果精确匹配失败，尝试包含匹配
-        for (const term of searchTerms) {
-            const index = headers.findIndex(h => h && h.toLowerCase().includes(term.toLowerCase()));
-            if (index !== -1) return index;
-        }
-        return -1;
-    }
 
-    // 测试函数
-    testExcelParsing() {
-        console.log('🧪 测试Excel解析逻辑...');
-        
-        const mockExcelData = [
-            ['Feature Group', 'Feature Tag', 'Sub Feature Tag', 'Test Description', 'Suite Directory', 'Owner', 'test_Qty', 'test_time', 'confidence', 'remark'],
-            ['MPLS-TP Tunnel and Service', 'tp_tunnels', '', 'TP隧道基础测试', '024_TP_Tunnels', 'TangYanli', '2', '10', 'high', ''],
-            ['MPLS-TP Tunnel and Service', 'l2_service', 'basic_l2', 'L2基础服务测试', '025_L2_Service', 'TangYanli', '3', '15', 'medium', ''],
-            ['MPLS-TP Tunnel and Service', 'l2_service', 'advanced_l2', 'L2高级服务测试', '025_L2_Service', 'TangYanli', '4', '20', 'high', '测试备注'],
-            ['Router Features', 'bgp_routing', '', 'BGP路由协议测试', '030_BGP', 'LiMing', '5', '1h 30m', 'high', '']
-        ];
-
-        try {
-            const parsedData = this.convertExcelToFeatureData(mockExcelData);
-            console.log('✅ Excel解析测试成功:', parsedData);
-            this.showNotification(`🧪 Excel解析测试：成功解析 ${parsedData.featureGroups.length} 个功能组`, 'success');
-            
-            if (confirm('是否将测试数据应用到界面？')) {
-                this.currentData = parsedData;
-                this.renderFeatureGroups();
-                this.updateDisplay();
+        _toggleRule(bucket, value) {
+            const list = this.rules[bucket];
+            if (list.includes(value)) {
+                this.rules[bucket] = list.filter(v => v !== value);
+            } else {
+                list.push(value);
             }
-        } catch (error) {
-            console.error('❌ Excel解析测试失败:', error);
-            this.showNotification(`🧪 Excel解析测试失败: ${error.message}`, 'error');
+            this._recomputeAndRender(true);
         }
-    }
 
-    testMultiLevelFeatures() {
-        const multiLevelData = {
-            featureGroups: [
-                {
-                    id: 'test_multi_level',
-                    name: '多层级测试组',
-                    description: '测试多层级功能展示',
-                    features: [
-                        {
-                            id: 'parent_feature_1',
-                            name: '父功能1',
-                            description: '包含多个子功能的父功能',
-                            tests: {
-                                ci_night: { time: 5, description: '父功能1 CI测试' },
-                                regression: { time: 10, description: '父功能1 回归测试' }
-                            },
-                            subFeatures: [
+        _resetBlank() {
+            this.rules = this._emptyRules();
+            this.activeConfig = null;
+            this.hasUnsavedChanges = false;
+            this._recomputeAndRender(true);
+            this.composer.focus();
+        }
+
+        _detectActiveChanges() {
+            if (!this.activeConfig) {
+                this.hasUnsavedChanges = false;
+                return;
+            }
+            const curArgs = RF.rulesToArgs(this.rules);
+            this.hasUnsavedChanges = RF.diffArgs(this.activeConfig.originalArgs, curArgs).hasChanges;
+        }
+
+        _recomputeAndRender(animateHit) {
+            this._detectActiveChanges();
+            this._saveSessionDraft();
+
+            if (!this.model) return;
+            this.evalResult = RF.evaluateRules(this.model, this.rules);
+
+            this._renderComposerSection(animateHit);
+            this._renderOutputPanel();
+            this._renderConfigList();
+            this._renderTree();
+        }
+
+        /* ==================== Composer, Hints & Rolling Hit Counter (8.5 – 8.6) ==================== */
+        _renderComposerSection(animateHit) {
+            const res = this.evalResult;
+            const incHitMap = new Map((res.includeStats || []).map(s => [s.expr, s.count]));
+            const tokens = [];
+
+            this.rules.includes.forEach(expr => {
+                const hit = incHitMap.get(expr) ?? 0;
+                tokens.push({
+                    prefix: '--include',
+                    text: expr,
+                    hit,
+                    variant: hit === 0 ? 'zero' : '',
+                    onRemove: () => this._removeRule('includes', expr)
+                });
+            });
+            this.rules.excludes.forEach(expr => {
+                tokens.push({
+                    prefix: '--exclude',
+                    text: expr,
+                    hit: null,
+                    variant: 'exc',
+                    onRemove: () => this._removeRule('excludes', expr)
+                });
+            });
+            this.rules.suites.forEach(expr => {
+                tokens.push({
+                    prefix: '--suite',
+                    text: expr,
+                    hit: null,
+                    variant: '',
+                    onRemove: () => this._removeRule('suites', expr)
+                });
+            });
+            this.rules.tests.forEach(expr => {
+                tokens.push({
+                    prefix: '--test',
+                    text: expr,
+                    hit: null,
+                    variant: '',
+                    onRemove: () => this._removeRule('tests', expr)
+                });
+            });
+            this.rules.customArgs.forEach(expr => {
+                tokens.push({
+                    prefix: '',
+                    text: expr,
+                    hit: null,
+                    variant: '',
+                    onRemove: () => this._removeRule('customArgs', expr)
+                });
+            });
+
+            this.composer.renderTokens(tokens);
+
+            // Quick presets (Section 8.5 & 19.4, unaffected by include/exclude mode)
+            this._renderQuickPresetsBar();
+            this._renderSnippetBar();
+
+            // Priority hint line (Section 8.6)
+            const hintEl = this.els.composerHint;
+            const warnByType = new Map((res.warnings || []).map(w => [w.type, w]));
+            let hintText = '';
+            let isWarn = false;
+
+            if (warnByType.has('zero_total_hit')) {
+                hintText = '当前规则命中 0 条可执行用例，请核对 Tag 组合或 --suite 范围。';
+                isWarn = true;
+            } else if (warnByType.has('zero_include_hit')) {
+                const zeroList = (res.includeStats || []).filter(s => s.count === 0).map(s => s.expr);
+                hintText = `以下 --include 规则命中 0 条可执行用例：${zeroList.join(', ')}`;
+                isWarn = true;
+            } else if (res.hasAnyFilter && !res.hasPositiveFilter) {
+                hintText = `当前只设置了 --exclude，直接运行将执行其余全部 ${res.matchedCount.toLocaleString()} 条用例（${res.matchedFilesCount} 个文件）。`;
+                isWarn = false;
+            } else if (warnByType.has('suite_include_intersection')) {
+                hintText = '同时使用了 --suite 和 --include，Robot Framework 会对两者取交集。';
+                isWarn = false;
+            }
+
+            if (hintText) {
+                hintEl.hidden = false;
+                hintEl.className = `composer-hint${isWarn ? ' is-warn' : ''}`;
+                hintEl.textContent = hintText;
+            } else {
+                hintEl.hidden = true;
+            }
+
+            // Live Hit Capsule
+            this.els.liveHitPill.classList.toggle('has-hits', res.matchedCount > 0);
+            this._animateHitCount(res.matchedCount, Boolean(animateHit));
+        }
+
+        _animateHitCount(target, animate) {
+            if (this.animFrame) cancelAnimationFrame(this.animFrame);
+            const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+            if (!animate || reduced || this.displayedHitCount === target) {
+                this.displayedHitCount = target;
+                this.els.liveHitNumber.textContent = target.toLocaleString();
+                this.els.rightBadge.textContent = target.toLocaleString();
+                return;
+            }
+
+            const start = this.displayedHitCount;
+            const diff = target - start;
+            const duration = 140;
+            const t0 = performance.now();
+
+            const tick = (now) => {
+                const p = Math.min(1, (now - t0) / duration);
+                const eased = 1 - Math.pow(1 - p, 3);
+                const cur = Math.round(start + diff * eased);
+                this.displayedHitCount = cur;
+                this.els.liveHitNumber.textContent = cur.toLocaleString();
+                this.els.rightBadge.textContent = cur.toLocaleString();
+                if (p < 1) this.animFrame = requestAnimationFrame(tick);
+            };
+            this.animFrame = requestAnimationFrame(tick);
+        }
+
+        /* ==================== Right Output Panel & Matched Inspector (8.7 & 7.15) ==================== */
+        _renderOutputPanel() {
+            const args = RF.rulesToArgs(this.rules);
+            const hasArgs = args.length > 0;
+
+            this.els.btnCopyOutput.disabled = !hasArgs;
+            this.els.btnSaveConfig.disabled = !hasArgs && !(this.activeConfig && this.hasUnsavedChanges);
+            this.els.btnSaveConfig.textContent = (this.activeConfig && this.hasUnsavedChanges) ? '更新配置' : '保存配置';
+
+            const codeEl = this.els.outputCode;
+            codeEl.textContent = '';
+            if (!hasArgs) {
+                codeEl.appendChild(el('span', 'code-empty', '在左侧树中点击 [CI] / [Reg] / Tag，或在底部编辑框输入规则以生成参数。'));
+            } else {
+                codeEl.textContent = this.outputFormat === 'txt'
+                    ? RF.argsToTxtBlock(args)
+                    : RF.argsToRobotCli(args);
+            }
+
+            const statsEl = this.els.outputStats;
+            statsEl.textContent = '';
+            if (this.evalResult) {
+                const r = this.evalResult;
+                const left = el('span', '');
+                left.appendChild(el('strong', '', r.matchedCount.toLocaleString()));
+                left.appendChild(document.createTextNode(' 用例 · '));
+                left.appendChild(el('strong', '', String(r.matchedFilesCount)));
+                left.appendChild(document.createTextNode(' 文件 · '));
+                left.appendChild(el('strong', '', String(r.matchedSuitesCount)));
+                left.appendChild(document.createTextNode(' Suite'));
+                statsEl.appendChild(left);
+
+                if (r.excludedByDebugCount > 0) {
+                    statsEl.appendChild(el('span', '', `(已扣 ${r.excludedByDebugCount} debug)`));
+                }
+            }
+
+            this._renderMatchedInspector();
+        }
+
+        _renderMatchedInspector() {
+            const listEl = this.els.matchedList;
+            listEl.textContent = '';
+            if (!this.evalResult) return;
+
+            const allCases = this.evalResult.matchedCases;
+            const q = this.matchedFilter.trim().toLowerCase();
+            const filtered = q
+                ? allCases.filter(c =>
+                    c.name.toLowerCase().includes(q) ||
+                    c.fileName.toLowerCase().includes(q) ||
+                    c.topSuiteName.toLowerCase().includes(q))
+                : allCases;
+
+            this.els.matchedCount.textContent = `${filtered.length.toLocaleString()} 条`;
+
+            if (!filtered.length) {
+                listEl.appendChild(el('div', 'empty-state', allCases.length === 0 ? '暂无命中用例' : '没有匹配的筛选结果'));
+                return;
+            }
+
+            const bySuite = new Map();
+            filtered.forEach(c => {
+                let sm = bySuite.get(c.topSuiteName);
+                if (!sm) { sm = { count: 0, files: new Map() }; bySuite.set(c.topSuiteName, sm); }
+                sm.count += 1;
+                let fl = sm.files.get(c.fileId);
+                if (!fl) { fl = { fileName: c.fileName, fileId: c.fileId, cases: [] }; sm.files.set(c.fileId, fl); }
+                fl.cases.push(c);
+            });
+
+            const MAX_RENDER = 600;
+            let rendered = 0;
+            const frag = document.createDocumentFragment();
+
+            for (const [suiteName, sData] of bySuite.entries()) {
+                if (rendered >= MAX_RENDER) break;
+                const grp = el('div', 'm-suite-group');
+                const open = Boolean(q) || bySuite.size <= 2 || this.expandedMatchedSuites.has(suiteName);
+
+                const head = el('button', 'm-suite-head');
+                head.type = 'button';
+                head.appendChild(el('span', '', `${open ? '▾' : '▸'} ${suiteName}`));
+                head.appendChild(el('span', 'mono tabular', String(sData.count)));
+                head.addEventListener('click', () => {
+                    if (open) this.expandedMatchedSuites.delete(suiteName);
+                    else this.expandedMatchedSuites.add(suiteName);
+                    this._renderMatchedInspector();
+                });
+                grp.appendChild(head);
+
+                if (open) {
+                    for (const fObj of sData.files.values()) {
+                        if (rendered >= MAX_RENDER) break;
+                        const fb = el('div', 'm-file-block');
+                        const ft = el('button', 'm-file-title', `${fObj.fileName} (${fObj.cases.length})`);
+                        ft.type = 'button';
+                        ft.title = '点击在左侧树中定位该文件';
+                        ft.addEventListener('click', () => this._revealNodeInTree(fObj.fileId));
+                        fb.appendChild(ft);
+
+                        const slice = fObj.cases.slice(0, 25);
+                        for (const c of slice) {
+                            if (rendered >= MAX_RENDER) break;
+                            rendered += 1;
+                            const ci = el('div', 'm-case-item');
+                            ci.appendChild(el('span', 'm-case-name', c.name));
+                            ci.appendChild(el('span', 'mono tabular', `L${c.line}`));
+                            ci.addEventListener('click', () => this._revealNodeInTree(c.id));
+                            fb.appendChild(ci);
+                        }
+                        if (fObj.cases.length > 25 && rendered < MAX_RENDER) {
+                            fb.appendChild(el('div', 'm-case-item', `… 其余 ${fObj.cases.length - 25} 条用例`));
+                        }
+                        grp.appendChild(fb);
+                    }
+                }
+                frag.appendChild(grp);
+            }
+
+            if (filtered.length > MAX_RENDER) {
+                frag.appendChild(el('div', 'empty-state', `仅展示前 ${MAX_RENDER} 条（共 ${filtered.length} 条），请用筛选框缩小范围`));
+            }
+
+            listEl.appendChild(frag);
+        }
+
+        _revealNodeInTree(nodeId) {
+            if (!this.model) return;
+            const node = this.model.nodesById.get(nodeId);
+            if (!node) return;
+            let p = node.parentId ? this.model.nodesById.get(node.parentId) : null;
+            while (p) {
+                this.expandedIds.add(p.id);
+                p = p.parentId ? this.model.nodesById.get(p.parentId) : null;
+            }
+            this.focusedNodeId = nodeId;
+            this._renderTree();
+
+            const selector = `.tree-row[data-node-id="${CSS.escape ? CSS.escape(nodeId) : nodeId}"]`;
+            const rowEl = this.els.treeScroll.querySelector(selector);
+            if (rowEl) {
+                rowEl.scrollIntoView({ block: 'center', behavior: 'smooth' });
+                rowEl.classList.add('is-flash');
+                setTimeout(() => rowEl.classList.remove('is-flash'), 900);
+            }
+        }
+
+        /* ==================== Configuration Management (Section 8.8) ==================== */
+        _getConfigCaseCount(cfg) {
+            if (cfg.hitSummary && typeof cfg.hitSummary.cases === 'number') {
+                return cfg.hitSummary.cases;
+            }
+            if (!this.model) return null;
+            const args = cfg.args || RF.rulesToArgs(cfg.rules);
+            const key = args.join('\n');
+            if (this.configHitCache.has(key)) {
+                return this.configHitCache.get(key);
+            }
+            const count = RF.evaluateRules(this.model, cfg.rules).matchedCount;
+            this.configHitCache.set(key, count);
+            return count;
+        }
+
+        _getFilteredConfigs(term) {
+            const q = String(term || '').trim().toLowerCase();
+            return this.savedConfigs.filter(cfg => {
+                if (!q) return true;
+                return (
+                    (cfg.name || '').toLowerCase().includes(q) ||
+                    (cfg.description || '').toLowerCase().includes(q) ||
+                    (cfg.args || []).some(a => a.toLowerCase().includes(q))
+                );
+            });
+        }
+
+        _renderConfigList() {
+            const box = this.els.cfgList;
+            box.textContent = '';
+
+            if (this.savedConfigs.length === 0) {
+                box.appendChild(el('div', 'empty-state', '还没有保存的配置'));
+                return;
+            }
+
+            const filtered = this._getFilteredConfigs(this.cfgSearchTerm);
+            if (filtered.length === 0) {
+                box.appendChild(el('div', 'empty-state', '没有匹配的配置'));
+                return;
+            }
+
+            const sortByUpdatedDesc = (a, b) =>
+                new Date(b.updatedAt || b.createdAt || 0).getTime() - new Date(a.updatedAt || a.createdAt || 0).getTime();
+
+            const pinned = filtered.filter(c => this.pinnedConfigs.includes(c.id)).sort(sortByUpdatedDesc);
+            const recent = filtered.filter(c => !this.pinnedConfigs.includes(c.id)).sort(sortByUpdatedDesc);
+
+            const renderGroup = (title, list) => {
+                if (!list.length) return;
+                box.appendChild(el('div', 'rail-section-label', title));
+
+                list.forEach(cfg => {
+                    const isActive = Boolean(this.activeConfig && this.activeConfig.id === cfg.id);
+                    const isPinned = this.pinnedConfigs.includes(cfg.id);
+                    const isDirty = isActive && this.hasUnsavedChanges;
+
+                    const item = el('div', `cfg-item${isActive ? ' active' : ''}`);
+                    const top = el('div', 'cfg-item-top');
+
+                    const nameWrap = el('div', 'cfg-name');
+                    nameWrap.appendChild(el('span', '', cfg.name));
+                    if (cfg.schemaVersion === 1) nameWrap.appendChild(el('span', 'tiny-badge', 'v1'));
+                    if (isDirty) nameWrap.appendChild(el('span', 'cfg-dirty-mark', '*'));
+                    top.appendChild(nameWrap);
+
+                    const tools = el('div', 'cfg-hover-tools');
+                    const pinBtn = el('button', `btn-tool${isPinned ? ' pinned' : ''}`, isPinned ? '★' : '☆');
+                    pinBtn.type = 'button';
+                    pinBtn.title = isPinned ? '取消置顶' : '置顶';
+                    pinBtn.addEventListener('click', (e) => {
+                        e.stopPropagation();
+                        this._togglePin(cfg.id);
+                    });
+                    tools.appendChild(pinBtn);
+
+                    const renBtn = el('button', 'btn-tool', '改名');
+                    renBtn.type = 'button';
+                    renBtn.addEventListener('click', (e) => {
+                        e.stopPropagation();
+                        this._openRenameDialog(cfg);
+                    });
+                    tools.appendChild(renBtn);
+
+                    if (Array.isArray(cfg.modificationHistory) && cfg.modificationHistory.length > 0) {
+                        const histBtn = el('button', 'btn-tool', '记录');
+                        histBtn.type = 'button';
+                        histBtn.addEventListener('click', (e) => {
+                            e.stopPropagation();
+                            this._openHistoryDialog(cfg);
+                        });
+                        tools.appendChild(histBtn);
+                    }
+
+                    const delBtn = el('button', 'btn-tool', '×');
+                    delBtn.type = 'button';
+                    delBtn.title = '删除配置';
+                    delBtn.addEventListener('click', (e) => {
+                        e.stopPropagation();
+                        this._openDeleteDialog(cfg);
+                    });
+                    tools.appendChild(delBtn);
+
+                    top.appendChild(tools);
+                    item.appendChild(top);
+
+                    if (cfg.description) {
+                        item.appendChild(el('div', 'cfg-desc-line', cfg.description));
+                    }
+
+                    const argLen = (cfg.args || []).length;
+                    const casesNum = this._getConfigCaseCount(cfg);
+                    const leftMeta = casesNum != null ? `${argLen} args · ${casesNum} 用例` : `${argLen} args`;
+                    const meta = el('div', 'cfg-meta');
+                    meta.appendChild(el('span', '', leftMeta));
+                    meta.appendChild(el('span', '', UI.shortDate(cfg.updatedAt || cfg.createdAt)));
+                    item.appendChild(meta);
+
+                    if (isDirty) {
+                        const dirtyBar = el('div', 'cfg-dirty-bar');
+                        dirtyBar.appendChild(el('span', '', '已修改'));
+                        const acts = el('div', 'cfg-dirty-actions');
+
+                        const btnUpd = el('button', 'btn-micro primary', '更新');
+                        btnUpd.type = 'button';
+                        btnUpd.addEventListener('click', (e) => {
+                            e.stopPropagation();
+                            this._openUpdateDialog();
+                        });
+
+                        const btnSaveAs = el('button', 'btn-micro', '另存为');
+                        btnSaveAs.type = 'button';
+                        btnSaveAs.addEventListener('click', (e) => {
+                            e.stopPropagation();
+                            this._openSaveNewDialog();
+                        });
+
+                        const btnRev = el('button', 'btn-micro', '还原');
+                        btnRev.type = 'button';
+                        btnRev.addEventListener('click', (e) => {
+                            e.stopPropagation();
+                            this._revertActiveConfig();
+                        });
+
+                        acts.appendChild(btnUpd);
+                        acts.appendChild(btnSaveAs);
+                        acts.appendChild(btnRev);
+                        dirtyBar.appendChild(acts);
+                        item.appendChild(dirtyBar);
+                    }
+
+                    item.addEventListener('click', () => this._loadConfig(cfg.id));
+                    box.appendChild(item);
+                });
+            };
+
+            renderGroup('置顶', pinned);
+            renderGroup('最近', recent);
+        }
+
+        _loadConfig(configId) {
+            const cfg = this.savedConfigs.find(c => c.id === configId);
+            if (!cfg) return;
+            this.rules = deepClone(cfg.rules);
+            this.activeConfig = {
+                id: cfg.id,
+                name: cfg.name,
+                originalArgs: [...(cfg.args || RF.rulesToArgs(cfg.rules))],
+                originalRules: deepClone(cfg.rules)
+            };
+            this._recomputeAndRender(true);
+            UI.toast(`已加载配置 "${cfg.name}"`, 'success');
+        }
+
+        _revertActiveConfig() {
+            if (!this.activeConfig) return;
+            this.rules = deepClone(this.activeConfig.originalRules);
+            this._recomputeAndRender(true);
+            UI.toast('已还原到原配置状态', 'info');
+        }
+
+        async _togglePin(configId) {
+            if (this.pinnedConfigs.includes(configId)) {
+                this.pinnedConfigs = this.pinnedConfigs.filter(id => id !== configId);
+            } else {
+                this.pinnedConfigs.push(configId);
+            }
+            await this.api.savePinnedConfigs(this.pinnedConfigs);
+            this._renderConfigList();
+        }
+
+        _generateSmartConfigName() {
+            const today = new Date().toISOString().slice(0, 10);
+            const parts = ['cfg', today];
+            if (this.teamFilter !== 'all' && this.teamFilter !== 'unassigned') {
+                parts.push(this.teamFilter);
+            }
+            if (this.evalResult && this.evalResult.suiteBreakdown.length === 1) {
+                parts.push(this.evalResult.suiteBreakdown[0].name.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 18));
+            }
+            const base = parts.join('-');
+            if (!this.savedConfigs.some(c => c.name === base)) return base;
+            let idx = 1;
+            while (this.savedConfigs.some(c => c.name === `${base}-${idx}`)) idx += 1;
+            return `${base}-${idx}`;
+        }
+
+        _openSaveNewDialog() {
+            const args = RF.rulesToArgs(this.rules);
+            if (!args.length) {
+                UI.toast('请先选择至少一条规则', 'warning');
+                return;
+            }
+
+            const gName = el('div', 'field-group');
+            gName.appendChild(el('label', 'field-label', '配置名称'));
+            const nameRow = el('div', 'rail-btn-row');
+            const nameInput = el('input', 'field-input mono');
+            nameInput.style.flex = '1';
+            nameInput.value = this._generateSmartConfigName();
+            const regenBtn = el('button', 'btn-secondary', '重新生成');
+            regenBtn.type = 'button';
+            regenBtn.addEventListener('click', () => {
+                nameInput.value = this._generateSmartConfigName();
+                nameInput.focus();
+                nameInput.select();
+            });
+            nameRow.appendChild(nameInput);
+            nameRow.appendChild(regenBtn);
+            gName.appendChild(nameRow);
+
+            const gDesc = el('div', 'field-group');
+            gDesc.appendChild(el('label', 'field-label', '描述说明（可选）'));
+            const descInput = el('input', 'field-input');
+            descInput.placeholder = '例如：L2ACL + BFD 夜间门禁';
+            gDesc.appendChild(descInput);
+
+            const gPre = el('div', 'field-group');
+            gPre.appendChild(el('label', 'field-label', '参数预览'));
+            const preBox = el('pre', 'diff-box', RF.argsToTxtBlock(args));
+            gPre.appendChild(preBox);
+
+            const confirmSave = async () => {
+                const name = nameInput.value.trim();
+                if (!name) {
+                    UI.toast('请输入配置名称', 'warning');
+                    nameInput.focus();
+                    return false;
+                }
+                if (this.savedConfigs.some(c => c.name === name)) {
+                    UI.toast(`配置名称 "${name}" 已存在，请更换名称`, 'warning');
+                    nameInput.focus();
+                    return false;
+                }
+
+                const now = new Date().toISOString();
+                const newCfg = {
+                    id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+                    schemaVersion: 2,
+                    name,
+                    description: descInput.value.trim(),
+                    rules: deepClone(this.rules),
+                    args,
+                    hitSummary: {
+                        cases: this.evalResult ? this.evalResult.matchedCount : 0,
+                        files: this.evalResult ? this.evalResult.matchedFilesCount : 0,
+                        suites: this.evalResult ? this.evalResult.matchedSuitesCount : 0
+                    },
+                    createdAt: now,
+                    updatedAt: now,
+                    modificationHistory: []
+                };
+
+                this.savedConfigs.unshift(newCfg);
+                this.activeConfig = {
+                    id: newCfg.id,
+                    name: newCfg.name,
+                    originalArgs: [...args],
+                    originalRules: deepClone(this.rules)
+                };
+                this.hasUnsavedChanges = false;
+                this._saveSessionDraft();
+
+                const res = await this.api.saveConfigs(this.savedConfigs);
+                this._updateApiStatus(res.source === 'server');
+                this._renderConfigList();
+                this._renderOutputPanel();
+                UI.toast(`配置 "${name}" 已保存${res.source === 'local' ? '（仅本地缓存）' : ''}`, 'success');
+                return true;
+            };
+
+            nameInput.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    confirmSave().then(ok => { if (ok) UI.dialog.close(); });
+                }
+            });
+
+            UI.dialog.open({
+                title: '保存配置',
+                body: [gName, gDesc, gPre],
+                actions: [
+                    { label: '取消', kind: 'secondary' },
+                    { label: '确认保存', kind: 'primary', onClick: confirmSave }
+                ]
+            });
+            nameInput.select();
+        }
+
+        _openUpdateDialog() {
+            if (!this.activeConfig) return;
+            const cfg = this.savedConfigs.find(c => c.id === this.activeConfig.id);
+            if (!cfg) return;
+
+            const curArgs = RF.rulesToArgs(this.rules);
+            const diff = RF.diffArgs(this.activeConfig.originalArgs, curArgs);
+
+            const diffBox = el('div', 'diff-box');
+            if (!diff.hasChanges) {
+                diffBox.appendChild(el('div', 'field-note', '没有检测到改动'));
+            } else {
+                diff.added.forEach(a => diffBox.appendChild(el('div', 'diff-add', `+ ${a}`)));
+                diff.removed.forEach(r => diffBox.appendChild(el('div', 'diff-rem', `- ${r}`)));
+            }
+
+            const gMod = el('div', 'field-group');
+            gMod.appendChild(el('label', 'field-label', '修改人'));
+            const modInput = el('input', 'field-input');
+            modInput.value = UI.storage.getString('lastModifierName', '');
+            modInput.placeholder = '输入姓名或工号…';
+            gMod.appendChild(modInput);
+
+            const gReason = el('div', 'field-group');
+            gReason.appendChild(el('label', 'field-label', '修改原因'));
+            const reasonInput = el('input', 'field-input');
+            reasonInput.placeholder = '简要说明本次参数调整原因…';
+            gReason.appendChild(reasonInput);
+
+            UI.dialog.open({
+                title: `更新配置 — ${cfg.name}`,
+                body: [diffBox, gMod, gReason],
+                actions: [
+                    { label: '取消', kind: 'secondary' },
+                    {
+                        label: '确认更新',
+                        kind: 'primary',
+                        onClick: async () => {
+                            const modifier = modInput.value.trim();
+                            const reason = reasonInput.value.trim();
+                            if (modifier) UI.storage.setString('lastModifierName', modifier);
+
+                            const now = new Date().toISOString();
+                            if (!Array.isArray(cfg.modificationHistory)) cfg.modificationHistory = [];
+                            cfg.modificationHistory.unshift({
+                                id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+                                timestamp: now,
+                                modifier: modifier || 'User',
+                                reason,
+                                addedArgs: diff.added,
+                                removedArgs: diff.removed,
+                                beforeCount: this.activeConfig.originalArgs.length,
+                                afterCount: curArgs.length,
+                                matchedCases: this.evalResult ? this.evalResult.matchedCount : 0
+                            });
+                            cfg.modificationHistory = cfg.modificationHistory.slice(0, 50);
+
+                            cfg.schemaVersion = 2;
+                            cfg.rules = deepClone(this.rules);
+                            cfg.args = curArgs;
+                            cfg.hitSummary = {
+                                cases: this.evalResult ? this.evalResult.matchedCount : 0,
+                                files: this.evalResult ? this.evalResult.matchedFilesCount : 0,
+                                suites: this.evalResult ? this.evalResult.matchedSuitesCount : 0
+                            };
+                            cfg.updatedAt = now;
+                            cfg.lastModifier = modifier || 'User';
+                            cfg.lastModificationReason = reason;
+
+                            this.activeConfig.originalArgs = [...curArgs];
+                            this.activeConfig.originalRules = deepClone(this.rules);
+                            this.hasUnsavedChanges = false;
+                            this._saveSessionDraft();
+
+                            const res = await this.api.saveConfigs(this.savedConfigs);
+                            this._updateApiStatus(res.source === 'server');
+                            this._renderConfigList();
+                            this._renderOutputPanel();
+                            UI.toast(`配置 "${cfg.name}" 已更新${res.source === 'local' ? '（仅本地缓存）' : ''}`, 'success');
+                            return true;
+                        }
+                    }
+                ]
+            });
+        }
+
+        _openRenameDialog(cfg) {
+            const g = el('div', 'field-group');
+            g.appendChild(el('label', 'field-label', '新配置名称'));
+            const input = el('input', 'field-input mono');
+            input.value = cfg.name;
+            g.appendChild(input);
+
+            const doRename = async () => {
+                const trimmed = input.value.trim();
+                if (!trimmed) {
+                    UI.toast('配置名称不能为空', 'warning');
+                    input.focus();
+                    return false;
+                }
+                if (trimmed === cfg.name) return true;
+                if (this.savedConfigs.some(c => c.name === trimmed && c.id !== cfg.id)) {
+                    UI.toast('该配置名称已存在', 'warning');
+                    input.focus();
+                    return false;
+                }
+                cfg.name = trimmed;
+                cfg.updatedAt = new Date().toISOString();
+                if (this.activeConfig && this.activeConfig.id === cfg.id) {
+                    this.activeConfig.name = trimmed;
+                }
+                const res = await this.api.saveConfigs(this.savedConfigs);
+                this._updateApiStatus(res.source === 'server');
+                this._renderConfigList();
+                UI.toast(`配置名称已更新${res.source === 'local' ? '（仅本地缓存）' : ''}`, 'success');
+                return true;
+            };
+
+            input.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    doRename().then(ok => { if (ok) UI.dialog.close(); });
+                }
+            });
+
+            UI.dialog.open({
+                title: `重命名配置 — ${cfg.name}`,
+                body: g,
+                actions: [
+                    { label: '取消', kind: 'secondary' },
+                    { label: '确认', kind: 'primary', onClick: doRename }
+                ]
+            });
+            input.select();
+        }
+
+        _openDeleteDialog(cfg, reopenManageAfter) {
+            const msg = el('p', '', `确定要删除配置 "${cfg.name}" 吗？此操作无法撤销。`);
+            UI.dialog.open({
+                title: '删除配置',
+                body: msg,
+                actions: [
+                    {
+                        label: '取消',
+                        kind: 'secondary',
+                        onClick: () => {
+                            if (reopenManageAfter) {
+                                setTimeout(() => this._openManageDialog(), 0);
+                            }
+                        }
+                    },
+                    {
+                        label: '确认删除',
+                        kind: 'primary',
+                        onClick: async () => {
+                            this.savedConfigs = this.savedConfigs.filter(c => c.id !== cfg.id);
+                            this.pinnedConfigs = this.pinnedConfigs.filter(id => id !== cfg.id);
+                            if (this.activeConfig && this.activeConfig.id === cfg.id) {
+                                this.activeConfig = null;
+                                this.hasUnsavedChanges = false;
+                                this._saveSessionDraft();
+                            }
+                            const [res] = await Promise.all([
+                                this.api.saveConfigs(this.savedConfigs),
+                                this.api.savePinnedConfigs(this.pinnedConfigs)
+                            ]);
+                            this._updateApiStatus(res.source === 'server');
+                            this._renderConfigList();
+                            this._renderOutputPanel();
+                            UI.toast(`配置 "${cfg.name}" 已删除`, 'info');
+                            if (reopenManageAfter) {
+                                setTimeout(() => this._openManageDialog(), 0);
+                            }
+                            return true;
+                        }
+                    }
+                ]
+            });
+        }
+
+        _openHistoryDialog(cfg) {
+            const wrap = el('div', '');
+            wrap.style.display = 'flex';
+            wrap.style.flexDirection = 'column';
+            wrap.style.gap = '8px';
+
+            const history = cfg.modificationHistory || [];
+            if (!history.length) {
+                wrap.appendChild(el('div', 'empty-state', '暂无修改历史'));
+            } else {
+                history.forEach(rec => {
+                    const card = el('div', 'timeline-item');
+                    const head = el('div', 'timeline-head');
+                    head.appendChild(el('span', '', rec.modifier || 'User'));
+                    const tSpan = el('span', 'timeline-time', UI.formatTimeAgo(rec.timestamp));
+                    if (rec.timestamp) tSpan.title = new Date(rec.timestamp).toLocaleString();
+                    head.appendChild(tSpan);
+                    card.appendChild(head);
+
+                    if (rec.reason) {
+                        card.appendChild(el('div', 'timeline-reason', rec.reason));
+                    }
+
+                    const diffBox = el('div', 'diff-box');
+                    const added = rec.addedArgs || (rec.changes && rec.changes.addedItems
+                        ? rec.changes.addedItems.map(i => `--include ${i.testType ? `${i.testType}AND` : ''}${i.featureName}`)
+                        : []);
+                    const removed = rec.removedArgs || (rec.changes && rec.changes.removedItems
+                        ? rec.changes.removedItems.map(i => `--include ${i.testType ? `${i.testType}AND` : ''}${i.featureName}`)
+                        : []);
+
+                    added.forEach(a => diffBox.appendChild(el('div', 'diff-add', `+ ${a}`)));
+                    removed.forEach(r => diffBox.appendChild(el('div', 'diff-rem', `- ${r}`)));
+                    if (!added.length && !removed.length) {
+                        diffBox.appendChild(el('div', 'field-note', `参数数量：${rec.beforeCount ?? '?'} → ${rec.afterCount ?? '?'}`));
+                    }
+                    card.appendChild(diffBox);
+                    wrap.appendChild(card);
+                });
+            }
+
+            UI.dialog.open({
+                title: `修改记录 — ${cfg.name}`,
+                body: wrap,
+                actions: [{ label: '关闭', kind: 'primary' }]
+            });
+        }
+
+        /* ==================== Manage / Import / Export Dialog (8.8.6) ==================== */
+        _openManageDialog() {
+            const topRow = el('div', 'rail-btn-row');
+            const searchIn = el('input', 'field-input');
+            searchIn.style.flex = '1';
+            searchIn.placeholder = '搜索配置名称、描述或参数…';
+            searchIn.value = this.manageSearchTerm;
+
+            const btnExpAll = el('button', 'btn-secondary', '导出全部');
+            btnExpAll.type = 'button';
+            btnExpAll.addEventListener('click', () => this._exportAllConfigs());
+
+            const btnImpMerge = el('button', 'btn-secondary', '导入合并');
+            btnImpMerge.type = 'button';
+            btnImpMerge.addEventListener('click', () => this.els.importAllInput.click());
+
+            const btnImpNew = el('button', 'btn-secondary', '导入为新配置');
+            btnImpNew.type = 'button';
+            btnImpNew.addEventListener('click', () => this.els.importSingleInput.click());
+
+            topRow.appendChild(searchIn);
+            topRow.appendChild(btnExpAll);
+            topRow.appendChild(btnImpMerge);
+            topRow.appendChild(btnImpNew);
+
+            const listWrap = el('div', '');
+            listWrap.style.display = 'flex';
+            listWrap.style.flexDirection = 'column';
+            listWrap.style.gap = '6px';
+
+            const renderRows = () => {
+                listWrap.textContent = '';
+                const items = this._getFilteredConfigs(this.manageSearchTerm);
+                if (!items.length) {
+                    listWrap.appendChild(el('div', 'empty-state', this.savedConfigs.length ? '没有匹配的配置' : '还没有保存的配置'));
+                    return;
+                }
+                items.forEach(cfg => {
+                    const row = el('div', 'manage-row');
+                    const info = el('div', 'manage-info');
+                    const nm = el('div', 'manage-name');
+                    nm.appendChild(el('span', '', cfg.name));
+                    if (cfg.schemaVersion === 1) nm.appendChild(el('span', 'tiny-badge', 'v1'));
+                    info.appendChild(nm);
+                    if (cfg.description) info.appendChild(el('div', 'manage-meta', cfg.description));
+                    const dt = new Date(cfg.updatedAt || cfg.createdAt || Date.now()).toLocaleString();
+                    info.appendChild(el('div', 'manage-meta', `${(cfg.args || []).length} args · 更新于 ${dt}`));
+
+                    const acts = el('div', 'cfg-dirty-actions');
+                    const bLoad = el('button', 'btn-micro primary', '加载');
+                    bLoad.type = 'button';
+                    bLoad.addEventListener('click', () => {
+                        UI.dialog.close();
+                        this._loadConfig(cfg.id);
+                    });
+
+                    const bExp = el('button', 'btn-micro', '导出');
+                    bExp.type = 'button';
+                    bExp.addEventListener('click', () => this._exportSingleConfig(cfg.id));
+
+                    const bRep = el('button', 'btn-micro', '覆盖导入');
+                    bRep.type = 'button';
+                    bRep.addEventListener('click', () => {
+                        UI.dialog.open({
+                            title: '覆盖导入确认',
+                            body: el('p', '', `确定用导入文件覆盖配置 "${cfg.name}" 吗？`),
+                            actions: [
                                 {
-                                    id: 'sub_feature_1_1',
-                                    name: '子功能1-1',
-                                    description: '第一个子功能',
-                                    owner: 'TestUser1',
-                                    tests: {
-                                        ci_night: { time: 8, description: '子功能1-1 CI测试' },
-                                        regression: { time: 16, description: '子功能1-1 回归测试' }
-                                    }
+                                    label: '取消',
+                                    kind: 'secondary',
+                                    onClick: () => setTimeout(() => this._openManageDialog(), 0)
                                 },
                                 {
-                                    id: 'sub_feature_1_2',
-                                    name: '子功能1-2',
-                                    description: '第二个子功能',
-                                    owner: 'TestUser2',
-                                    tests: {
-                                        ci_night: { time: 12, description: '子功能1-2 CI测试' },
-                                        regression: { time: 24, description: '子功能1-2 回归测试' }
+                                    label: '选择文件覆盖',
+                                    kind: 'primary',
+                                    onClick: () => {
+                                        this.pendingReplaceConfigId = cfg.id;
+                                        this.els.importReplaceInput.click();
                                     }
                                 }
                             ]
-                        },
-                        {
-                            id: 'single_feature_1',
-                            name: '单独功能1',
-                            description: '没有子功能的单独功能',
-                            owner: 'TestUser3',
-                            tests: {
-                                ci_night: { time: 15, description: '单独功能1 CI测试' },
-                                regression: { time: 30, description: '单独功能1 回归测试' }
-                            }
-                        }
-                    ]
-                }
-            ],
-            source: '多层级测试数据',
-            lastUpdated: new Date().toISOString()
-        };
-
-        this.currentData = multiLevelData;
-        this.renderFeatureGroups();
-        this.updateDisplay();
-        this.showNotification('🧪 多层级功能测试数据已加载', 'success');
-    }
-
-    testSubFeatureGroups() {
-        this.currentData.featureGroups.forEach(group => {
-            this.expandedGroups.add(group.id);
-            group.features.forEach(feature => {
-                if (feature.subFeatures && feature.subFeatures.length > 0) {
-                    this.expandedSubGroups.add(feature.id);
-                }
-            });
-        });
-        this.renderFeatureGroups();
-        this.showNotification('🧪 已展开所有子功能组，可以测试折叠/展开功能', 'info');
-    }
-
-    testRenderFunction() {
-        this.renderFeatureGroups();
-        this.updateDisplay();
-        this.showNotification('🧪 界面重新渲染完成', 'success');
-    }
-
-    testWithRealData() {
-        this.currentData = testFeatureData;
-        this.renderFeatureGroups();
-        this.updateDisplay();
-        this.showNotification('🧪 测试数据已加载', 'success');
-    }
-
-    // 从debug-excel.html移植的方法 - 确保完全兼容
-    findColumnIndex(headers, searchTerms) {
-        for (const term of searchTerms) {
-            const index = headers.findIndex(h => h && h.includes(term.toLowerCase()));
-            if (index !== -1) return index;
-        }
-        return -1;
-    }
-
-    getCellValue(row, columnIndex) {
-        if (columnIndex === -1 || !row || row.length <= columnIndex) return '';
-        const value = row[columnIndex];
-        if (value === null || value === undefined || value === '') return '';
-        try {
-            return value.toString().trim();
-        } catch (error) {
-            console.warn('⚠️ [单元格值错误] 无法转换单元格值:', value, error);
-            return '';
-        }
-    }
-
-    parseExcelNumber(value) {
-        if (!value || value.toString().trim() === '') return 0;
-        const num = parseInt(value.toString().replace(/[^\d]/g, ''));
-        const result = isNaN(num) ? 0 : num;
-        console.log(`🔢 [数量解析] "${value}" -> ${result}`);
-        return result;
-    }
-
-    // 直接实现parseNumber方法，避免this上下文问题
-    parseNumber(value) {
-        if (!value || value.toString().trim() === '') return 0;
-        const num = parseInt(value.toString().replace(/[^\d]/g, ''));
-        const result = isNaN(num) ? 0 : num;
-        console.log(`🔢 [数量解析] "${value}" -> ${result}`);
-        return result;
-    }
-
-    parseExcelTime(value) {
-        if (!value || value.toString().trim() === '') return 0;
-        const str = value.toString().toLowerCase().trim();
-        
-        // 匹配各种时间格式：6h, 60m, 2h30m, 90分钟, 1小时30分钟
-        // 优先匹配带单位的格式
-        
-        // 匹配 "2h30m" 或 "2小时30分钟" 格式
-        let hoursMinutesMatch = str.match(/(\d+)(?:h|小时)\s*(\d+)(?:m|分钟?)/);
-        if (hoursMinutesMatch) {
-            const hours = parseInt(hoursMinutesMatch[1]) || 0;
-            const minutes = parseInt(hoursMinutesMatch[2]) || 0;
-            console.log(`🕐 [时间解析] "${value}" -> ${hours}小时${minutes}分钟 = ${hours * 60 + minutes}分钟`);
-            return hours * 60 + minutes;
-        }
-        
-        // 匹配纯小时格式：6h, 6小时
-        let hoursMatch = str.match(/^(\d+)(?:h|小时)$/);
-        if (hoursMatch) {
-            const hours = parseInt(hoursMatch[1]) || 0;
-            console.log(`🕐 [时间解析] "${value}" -> ${hours}小时 = ${hours * 60}分钟`);
-            return hours * 60;
-        }
-        
-        // 匹配纯分钟格式：60m, 60分钟
-        let minutesMatch = str.match(/^(\d+)(?:m|分钟?)$/);
-        if (minutesMatch) {
-            const minutes = parseInt(minutesMatch[1]) || 0;
-            console.log(`🕐 [时间解析] "${value}" -> ${minutes}分钟`);
-            return minutes;
-        }
-        
-        // 如果没有单位，尝试解析纯数字（默认为分钟）
-        const num = parseInt(str.replace(/[^\d]/g, ''));
-        if (!isNaN(num) && num > 0) {
-            console.log(`🕐 [时间解析] "${value}" -> ${num}分钟（无单位，默认分钟）`);
-            return num;
-        }
-        
-        console.log(`⚠️ [时间解析] "${value}" -> 无法解析，返回0`);
-        return 0;
-    }
-
-    // 直接实现parseTime方法，避免this上下文问题
-    parseTime(value) {
-        if (!value || value.toString().trim() === '') return 0;
-        const str = value.toString().toLowerCase().trim();
-        
-        // 匹配各种时间格式：6h, 60m, 2h30m, 90分钟, 1小时30分钟
-        // 优先匹配带单位的格式
-        
-        // 匹配 "2h30m" 或 "2小时30分钟" 格式
-        let hoursMinutesMatch = str.match(/(\d+)(?:h|小时)\s*(\d+)(?:m|分钟?)/);
-        if (hoursMinutesMatch) {
-            const hours = parseInt(hoursMinutesMatch[1]) || 0;
-            const minutes = parseInt(hoursMinutesMatch[2]) || 0;
-            console.log(`🕐 [时间解析] "${value}" -> ${hours}小时${minutes}分钟 = ${hours * 60 + minutes}分钟`);
-            return hours * 60 + minutes;
-        }
-        
-        // 匹配纯小时格式：6h, 6小时
-        let hoursMatch = str.match(/^(\d+)(?:h|小时)$/);
-        if (hoursMatch) {
-            const hours = parseInt(hoursMatch[1]) || 0;
-            console.log(`🕐 [时间解析] "${value}" -> ${hours}小时 = ${hours * 60}分钟`);
-            return hours * 60;
-        }
-        
-        // 匹配纯分钟格式：60m, 60分钟
-        let minutesMatch = str.match(/^(\d+)(?:m|分钟?)$/);
-        if (minutesMatch) {
-            const minutes = parseInt(minutesMatch[1]) || 0;
-            console.log(`🕐 [时间解析] "${value}" -> ${minutes}分钟`);
-            return minutes;
-        }
-        
-        // 如果没有单位，尝试解析纯数字（默认为分钟）
-        const num = parseInt(str.replace(/[^\d]/g, ''));
-        if (!isNaN(num) && num > 0) {
-            console.log(`🕐 [时间解析] "${value}" -> ${num}分钟（无单位，默认分钟）`);
-            return num;
-        }
-        
-        console.log(`⚠️ [时间解析] "${value}" -> 无法解析，返回0`);
-        return 0;
-    }
-
-    generateExcelId(name) {
-        return name.toLowerCase().replace(/[^a-z0-9\s]/g, '').replace(/\s+/g, '_').substring(0, 50);
-    }
-
-    // 直接实现generateId方法，避免this上下文问题
-    generateId(name) {
-        return name.toLowerCase().replace(/[^a-z0-9\s]/g, '').replace(/\s+/g, '_').substring(0, 50);
-    }
-
-    generateExcelPreview(data) {
-        let html = `<strong>解析结果：</strong><br>功能组数量: ${data.featureGroups.length}<br><br>`;
-        
-        data.featureGroups.forEach((group, index) => {
-            const totalFeatures = group.features.length;
-            const totalSubFeatures = group.features.reduce((sum, f) => sum + (f.subFeatures ? f.subFeatures.length : 0), 0);
-            
-            html += `<div style="margin-bottom: 10px; padding: 8px; background: white; border-radius: 3px;">`;
-            html += `<strong>${index + 1}. ${group.name}</strong> (${totalFeatures}个功能`;
-            if (totalSubFeatures > 0) html += `, ${totalSubFeatures}个子功能`;
-            html += `)<br>`;
-            
-            group.features.slice(0, 3).forEach(feature => {
-                html += `&nbsp;&nbsp;• ${feature.name}`;
-                if (feature.subFeatures && feature.subFeatures.length > 0) {
-                    html += ` [${feature.subFeatures.length}个子功能]`;
-                }
-                html += `<br>`;
-            });
-            
-            if (group.features.length > 3) {
-                html += `&nbsp;&nbsp;... 还有 ${group.features.length - 3} 个功能<br>`;
-            }
-            html += `</div>`;
-        });
-        
-        return html;
-    }
-
-    // ===== 配置历史功能（服务器版） =====
-    
-    // 保存配置到服务器
-    async saveSavedConfigs() {
-        try {
-            await this.serverDataManager.saveConfigs(this.savedConfigs);
-            console.log('✅ 配置已保存到服务器');
-        } catch (error) {
-            console.error('❌ 保存配置到服务器失败:', error);
-            this.showNotification('保存配置失败，已降级到本地存储', 'warning');
-        }
-    }
-
-    // 更新配置历史显示 - 堆叠卡片模式
-    updateConfigHistoryDisplay() {
-        const container = document.getElementById('configHistoryList');
-        if (!container) return;
-
-        // 使用过滤后的配置列表
-        const configsToShow = this.filteredConfigs.length > 0 ? this.filteredConfigs : 
-                             (this.configSearchTerm ? [] : this.savedConfigs);
-
-        if (configsToShow.length === 0) {
-            if (this.configSearchTerm) {
-                container.innerHTML = `
-                    <div class="config-stack-empty">
-                        <i class="fas fa-search"></i>
-                        <p>No matching configs found</p>
-                    </div>
-                `;
-            } else {
-                container.innerHTML = `
-                    <div class="config-stack-empty">
-                        <i class="fas fa-layer-group"></i>
-                        <p>No saved configurations</p>
-                        <small>Click "Save Current Config" to get started</small>
-                    </div>
-                `;
-            }
-            return;
-        }
-
-        // 默认使用堆叠视图，除非明确设置为传统视图
-        if (this.isStackView !== false) {
-            this.renderConfigStack(container, configsToShow);
-        } else {
-            this.renderTraditionalList(container, configsToShow);
-        }
-    }
-
-    // 渲染堆叠卡片
-    renderConfigStack(container, configs) {
-        // 排序：活跃配置在前，然后按时间排序
-        const sortedConfigs = [...configs].sort((a, b) => {
-            const aIsActive = this.activeConfig && this.activeConfig.id === a.id;
-            const bIsActive = this.activeConfig && this.activeConfig.id === b.id;
-            
-            if (aIsActive && !bIsActive) return -1;
-            if (!aIsActive && bIsActive) return 1;
-            
-            return new Date(b.updatedAt || b.createdAt) - new Date(a.updatedAt || a.createdAt);
-        });
-
-        let stackHtml = '<div class="config-stack-container initializing">';
-        
-        // 渲染所有配置卡片，但只显示前4个在堆叠中
-        const maxVisible = 4;
-        const hasMore = sortedConfigs.length > maxVisible;
-
-        sortedConfigs.forEach((config, index) => {
-            const configDate = new Date(config.createdAt).toLocaleDateString();
-            const totalTests = config.tests.length;
-            const totalTime = config.tests.reduce((sum, test) => sum + test.time, 0);
-            
-            // 检查是否为当前活跃配置
-            const isActiveConfig = this.activeConfig && this.activeConfig.id === config.id;
-            const activeClass = isActiveConfig ? 'active' : '';
-            
-            // 状态判断
-            let status = 'normal';
-            let statusText = 'Saved';
-            if (isActiveConfig) {
-                status = this.hasUnsavedChanges ? 'modified' : 'active';
-                statusText = this.hasUnsavedChanges ? 'Modified' : 'Active';
-            }
-            
-            // 生成修改历史信息
-            const lastModification = config.modificationHistory && config.modificationHistory.length > 0 
-                ? config.modificationHistory[0] : null;
-
-            const historyBtnHtml = config.modificationHistory && config.modificationHistory.length > 0 ? `
-                <button class="config-stack-action-btn secondary" onclick="event.stopPropagation(); window.testApp.showModificationHistory('${config.id}')" title="View History">
-                    <i class="fas fa-history"></i> History
-                </button>
-            ` : '';
-            
-            // 初始状态：只显示前4个卡片，其他隐藏
-            const initialStyle = index >= maxVisible ? 'style="display: none;"' : '';
-            
-            stackHtml += `
-                <div class="config-stack-item ${activeClass}" 
-                     data-stack-index="${index}" 
-                     data-config-id="${config.id}"
-                     ${initialStyle}>
-                    <div class="config-stack-content">
-                        <div class="config-stack-header">
-                            <div class="config-stack-title">
-                                <div class="config-stack-name" title="${this.escapeHtml(config.name)}">
-                                    ${config.name}
-                                    ${isActiveConfig && this.hasUnsavedChanges ? ' <span style="color: #ff9800;">*</span>' : ''}
-                                </div>
-                                <div class="config-stack-description">
-                                    ${config.description || 'No description provided'}
-                                </div>
-                            </div>
-                        </div>
-                        
-                        <div class="config-stack-stats">
-                            <div class="config-stack-stat">
-                                <i class="fas fa-tags"></i>
-                                ${totalTests} tags
-                            </div>
-                            <div class="config-stack-stat">
-                                <i class="fas fa-clock"></i>
-                                ${formatTime(totalTime)}
-                            </div>
-                            <div class="config-stack-stat">
-                                <i class="fas fa-calendar"></i>
-                                ${configDate}
-                            </div>
-                        </div>
-                        
-                        ${lastModification ? `
-                            <div class="config-stack-stat" style="margin-bottom: 8px; opacity: 0.8;">
-                                <i class="fas fa-user-edit"></i>
-                                Last modified by ${lastModification.modifier}
-                                ${lastModification.reason ? ` · ${lastModification.reason.substring(0, 25)}${lastModification.reason.length > 25 ? '...' : ''}` : ''}
-                            </div>
-                        ` : ''}
-                        
-                        <div class="config-stack-actions">
-                            <button class="config-stack-action-btn primary" onclick="event.stopPropagation(); window.testApp.applyConfig('${config.id}')" title="Load Config">
-                                <i class="fas fa-download"></i> Load
-                            </button>
-                            <div class="config-action-dropdown">
-                                <button class="config-stack-action-btn secondary dropdown-toggle" onclick="event.stopPropagation(); window.testApp.toggleActionDropdown('${config.id}')" title="More Actions">
-                                    <i class="fas fa-ellipsis-h"></i> More
-                                    <i class="fas fa-chevron-down dropdown-arrow"></i>
-                                </button>
-                                <div class="action-dropdown-menu" id="dropdown-${config.id}">
-                                    <button class="dropdown-item" onclick="event.stopPropagation(); window.testApp.handleDropdownAction('editConfig', '${config.id}')">
-                                        <i class="fas fa-edit"></i> Edit Name
-                                    </button>
-                                    <button class="dropdown-item" onclick="event.stopPropagation(); window.testApp.handleDropdownAction('exportSingleConfig', '${config.id}')">
-                                        <i class="fas fa-file-export"></i> Export
-                                    </button>
-                                    ${config.modificationHistory && config.modificationHistory.length > 0 ? `
-                                    <button class="dropdown-item" onclick="event.stopPropagation(); window.testApp.handleDropdownAction('showModificationHistory', '${config.id}')">
-                                        <i class="fas fa-history"></i> View History
-                                    </button>
-                                    ` : ''}
-                                </div>
-                            </div>
-                            <button class="config-stack-action-btn danger" onclick="event.stopPropagation(); window.testApp.deleteConfig('${config.id}')" title="Delete Config">
-                                <i class="fas fa-trash"></i> Delete
-                            </button>
-                        </div>
-                    </div>
-                </div>
-            `;
-        });
-
-        // 添加指示器点 - 为所有配置生成指示器，不仅仅是可见的4个
-        if (sortedConfigs.length > 1) {
-            stackHtml += '<div class="config-stack-indicator">';
-            sortedConfigs.forEach((_, index) => {
-                const isActive = index === 0; // 初始状态第一个是激活的
-                stackHtml += `<div class="stack-dot ${isActive ? 'active' : ''}" 
-                                   onclick="window.testApp.switchToStackIndexByClick(${index})"
-                                   data-index="${index}"></div>`;
-            });
-            stackHtml += '</div>';
-        }
-
-        // 如果有超过4个配置，添加滚轮提示
-        if (hasMore) {
-            stackHtml += `
-                <div class="config-stack-scroll-hint">
-                    <i class="fas fa-mouse"></i> 
-                    <span>Use mouse wheel or click dots to browse all ${sortedConfigs.length} configs</span>
-                </div>
-            `;
-        }
-
-        stackHtml += '</div>';
-        container.innerHTML = stackHtml;
-        
-        // 存储当前配置顺序 - 包含所有配置，不仅仅是可见的4个
-        this.stackOrder = sortedConfigs.map(config => config.id);
-        this.currentStackIndex = 0; // 当前激活的卡片索引
-        
-        // 绑定新的交互事件
-        this.bindStackInteractionEvents();
-    }
-
-    // 渲染传统列表视图
-    renderTraditionalList(container, configs) {
-        let html = '<div class="traditional-config-list">';
-        html += '<button class="btn btn-small" onclick="window.testApp.switchToStackView()" style="margin-bottom: 15px;"><i class="fas fa-layer-group"></i> Stack View</button>';
-
-        configs.forEach(config => {
-            const configDate = new Date(config.createdAt).toLocaleDateString();
-            const totalTests = config.tests.length;
-            const totalTime = config.tests.reduce((sum, test) => sum + test.time, 0);
-            
-            const isActiveConfig = this.activeConfig && this.activeConfig.id === config.id;
-            const activeClass = isActiveConfig ? 'active' : '';
-            const activeIndicator = isActiveConfig ? '<i class="fas fa-edit config-editing-icon" title="Currently Editing"></i>' : '';
-            
-            const lastModification = config.modificationHistory && config.modificationHistory.length > 0 
-                ? config.modificationHistory[0] : null;
-            
-            const modificationInfo = lastModification ? `
-                <div class="last-modification-info">
-                    <i class="fas fa-user-edit"></i> ${lastModification.modifier} 
-                    ${lastModification.reason ? `· ${lastModification.reason.substring(0, 30)}${lastModification.reason.length > 30 ? '...' : ''}` : ''}
-                    <span class="modification-time">· ${new Date(lastModification.timestamp).toLocaleString()}</span>
-                </div>
-            ` : '';
-
-            const historyBtnHtml = config.modificationHistory && config.modificationHistory.length > 0 ? `
-                <button class="config-action-btn history" onclick="window.testApp.showModificationHistory('${config.id}')" title="View History">
-                    <i class="fas fa-history"></i>
-                </button>
-            ` : '';
-            
-            html += `
-                <div class="config-item ${activeClass}" data-config-id="${config.id}">
-                    <div class="config-item-header">
-                        <div>
-                            <div class="config-item-name" title="${this.escapeHtml(config.name)}">
-                                ${activeIndicator}${config.name}
-                                ${isActiveConfig && this.hasUnsavedChanges ? '<span class="unsaved-changes-indicator">*</span>' : ''}
-                            </div>
-                            ${config.description ? this.renderConfigDescription(config.description, config.id) : '<div class="config-item-description">No description</div>'}
-                        </div>
-                        <div class="config-item-actions">
-                            <button class="config-action-btn apply" onclick="window.testApp.applyConfig('${config.id}')" title="Load Config">
-                                <i class="fas fa-download"></i>
-                            </button>
-                            <button class="config-action-btn edit" onclick="window.testApp.editConfig('${config.id}')" title="Edit Name">
-                                <i class="fas fa-edit"></i>
-                            </button>
-                            <button class="config-action-btn export" onclick="window.testApp.exportSingleConfig('${config.id}')" title="Export Config">
-                                <i class="fas fa-file-export"></i>
-                            </button>
-                            <button class="config-action-btn import" onclick="window.testApp.importSingleConfig('${config.id}')" title="Import & Replace">
-                                <i class="fas fa-file-import"></i>
-                            </button>
-                            <button class="config-action-btn delete" onclick="window.testApp.deleteConfig('${config.id}')" title="Delete Config">
-                                <i class="fas fa-trash"></i>
-                            </button>
-                            ${historyBtnHtml}
-                        </div>
-                    </div>
-                    <div class="config-item-info">
-                        <div class="config-stats">
-                            <span><i class="fas fa-tags"></i> ${totalTests} tags</span>
-                            <span><i class="fas fa-clock"></i> ${formatTime(totalTime)}</span>
-                            <span><i class="fas fa-calendar"></i> ${configDate}</span>
-                        </div>
-                        ${modificationInfo}
-                    </div>
-                </div>
-            `;
-        });
-        
-        html += '</div>';
-        container.innerHTML = html;
-    }
-
-    // 将指定配置移到堆叠前端（保持兼容性）
-    bringConfigToFront(configId) {
-        if (!this.stackOrder || this.stackOrder[0] === configId) return;
-        
-        const targetIndex = this.stackOrder.indexOf(configId);
-        if (targetIndex !== -1) {
-            this.switchToStackCard(targetIndex);
-        }
-    }
-
-    // 点击指示器切换到指定位置
-    switchToStackIndexByClick(targetIndex) {
-        // 点击指示器时直接切换到指定索引，不重新排序
-        this.switchByWheelNavigation(targetIndex);
-    }
-
-    // 切换到指定堆叠位置（保持兼容性）- 滚轮导航使用
-    switchToStackIndex(targetIndex) {
-        this.switchByWheelNavigation(targetIndex);
-    }
-
-    // 更新堆叠位置
-    updateStackPositions() {
-        const container = document.getElementById('configHistoryList');
-        if (!container) return;
-
-        const stackItems = container.querySelectorAll('.config-stack-item');
-        const indicators = container.querySelectorAll('.stack-dot');
-
-        // 添加过渡动画类
-        stackItems.forEach(item => {
-            item.classList.add('stack-transitioning');
-            // 保持3D变换样式
-            item.style.transformStyle = 'preserve-3d';
-        });
-
-        // 更新位置
-        this.stackOrder.forEach((configId, newIndex) => {
-            const item = container.querySelector(`[data-config-id="${configId}"]`);
-            if (item) {
-                item.setAttribute('data-stack-index', newIndex);
-                item.style.zIndex = 4 - newIndex;
-            }
-        });
-
-        // 更新指示器
-        indicators.forEach((dot, index) => {
-            dot.classList.toggle('active', index === 0);
-        });
-
-        // 移除过渡动画类
-        setTimeout(() => {
-            stackItems.forEach(item => {
-                item.classList.remove('stack-transitioning');
-            });
-        }, 800);
-    }
-
-    // 显示所有配置（展开视图）- 切换到传统列表视图
-    showAllConfigs() {
-        this.isStackView = false;
-        this.updateConfigHistoryDisplay();
-    }
-
-    // 切换回堆叠视图
-    switchToStackView() {
-        this.isStackView = true;
-        this.updateConfigHistoryDisplay();
-    }
-
-    // 绑定堆叠卡片交互事件
-    bindStackInteractionEvents() {
-        const container = document.getElementById('configHistoryList');
-        const stackContainer = container?.querySelector('.config-stack-container');
-        
-        if (!stackContainer) return;
-        
-        // 移除之前的事件监听器
-        this.removeStackInteractionEvents();
-        
-        // 滚轮事件处理（带防抖）
-        let wheelTimeout = null;
-        const handleWheel = (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            
-            // 防抖处理，避免快速滚动
-            if (wheelTimeout) {
-                clearTimeout(wheelTimeout);
-            }
-            
-            wheelTimeout = setTimeout(() => {
-                const direction = e.deltaY > 0 ? 1 : -1; // 向下滚动为1，向上为-1
-                this.navigateStackByWheel(direction);
-            }, 100); // 100ms防抖延迟
-        };
-        
-        // 点击事件处理
-        const handleClick = (e) => {
-            const stackItem = e.target.closest('.config-stack-item');
-            if (!stackItem) return;
-            
-            const configId = stackItem.dataset.configId;
-            const currentDisplayIndex = parseInt(stackItem.dataset.stackIndex);
-            
-            // 如果点击的不是顶层卡片，则切换到该卡片
-            if (currentDisplayIndex !== 0) {
-                // 找到该配置在原始数组中的索引
-                const originalIndex = this.stackOrder.indexOf(configId);
-                if (originalIndex !== -1) {
-                    this.switchByWheelNavigation(originalIndex);
-                }
-            }
-        };
-        
-        // 绑定事件
-        stackContainer.addEventListener('wheel', handleWheel, { passive: false });
-        stackContainer.addEventListener('click', handleClick);
-        
-        // 存储事件处理器引用，用于后续移除
-        this.stackWheelHandler = handleWheel;
-        this.stackClickHandler = handleClick;
-        this.stackContainer = stackContainer;
-    }
-
-    // 移除堆叠卡片交互事件
-    removeStackInteractionEvents() {
-        if (this.stackContainer && this.stackWheelHandler) {
-            this.stackContainer.removeEventListener('wheel', this.stackWheelHandler);
-        }
-        if (this.stackContainer && this.stackClickHandler) {
-            this.stackContainer.removeEventListener('click', this.stackClickHandler);
-        }
-    }
-
-    // 通过滚轮导航堆叠卡片
-    navigateStackByWheel(direction) {
-        if (!this.stackOrder || this.stackOrder.length <= 1) return;
-        
-        const maxIndex = this.stackOrder.length - 1;
-        let newIndex = this.currentStackIndex + direction;
-        
-        // 循环边界处理
-        if (newIndex < 0) {
-            newIndex = maxIndex; // 循环到最后一个
-        } else if (newIndex > maxIndex) {
-            newIndex = 0; // 循环到第一个
-        }
-        
-        // 如果索引没有变化，则不执行切换
-        if (newIndex === this.currentStackIndex) return;
-        
-        // 使用专门的滚轮切换方法，不重新排序
-        this.switchByWheelNavigation(newIndex);
-    }
-
-    // 滚轮导航专用切换方法（不重新排序，只更新视觉效果）
-    switchByWheelNavigation(newIndex) {
-        if (!this.stackOrder || newIndex >= this.stackOrder.length || newIndex < 0) return;
-        if (newIndex === this.currentStackIndex) return;
-        
-        this.currentStackIndex = newIndex;
-        
-        // 只更新视觉效果，不重新排序
-        this.updateStackPositionsForWheel();
-    }
-
-    // 点击导航专用切换方法（重新排序，将目标卡片移到前面）
-    switchToStackCard(targetIndex) {
-        if (!this.stackOrder || targetIndex >= this.stackOrder.length || targetIndex < 0) return;
-        if (targetIndex === this.currentStackIndex) return;
-        
-        this.currentStackIndex = targetIndex;
-        const targetConfigId = this.stackOrder[targetIndex];
-        
-        // 重新排序，将目标卡片移到前面
-        const newOrder = [targetConfigId, ...this.stackOrder.filter(id => id !== targetConfigId)];
-        this.stackOrder = newOrder;
-        this.currentStackIndex = 0; // 重置为顶层
-        
-        // 添加切换动画效果
-        const targetCard = document.querySelector(`[data-config-id="${targetConfigId}"]`);
-        if (targetCard) {
-            targetCard.classList.add('switching');
-            setTimeout(() => {
-                targetCard.classList.remove('switching');
-            }, 600);
-        }
-        
-        // 更新堆叠位置
-        this.updateStackPositions();
-    }
-
-    // 滚轮导航专用的位置更新（不重新排序，基于currentStackIndex调整显示）
-    updateStackPositionsForWheel() {
-        const container = document.getElementById('configHistoryList');
-        if (!container) return;
-
-        const stackItems = container.querySelectorAll('.config-stack-item');
-        const indicators = container.querySelectorAll('.stack-dot');
-
-        // 添加过渡动画类
-        stackItems.forEach(item => {
-            item.classList.add('stack-transitioning');
-            item.style.transformStyle = 'preserve-3d';
-        });
-
-        // 重新计算每个卡片的显示索引
-        this.stackOrder.forEach((configId, originalIndex) => {
-            const item = container.querySelector(`[data-config-id="${configId}"]`);
-            if (item) {
-                // 计算新的显示索引：当前激活的卡片显示为索引0
-                let displayIndex = originalIndex - this.currentStackIndex;
-                
-                // 处理循环显示
-                if (displayIndex < 0) {
-                    displayIndex += this.stackOrder.length;
-                }
-                
-                // 只显示前4个位置的卡片
-                if (displayIndex < 4) {
-                    item.setAttribute('data-stack-index', displayIndex);
-                    item.style.zIndex = 4 - displayIndex;
-                    item.style.display = 'block';
-                } else {
-                    // 超出显示范围的卡片隐藏
-                    item.style.display = 'none';
-                }
-            }
-        });
-
-        // 更新指示器 - 确保与当前激活索引匹配
-        indicators.forEach((dot, index) => {
-            dot.classList.toggle('active', index === this.currentStackIndex);
-        });
-
-        // 移除过渡动画类
-        setTimeout(() => {
-            stackItems.forEach(item => {
-                item.classList.remove('stack-transitioning');
-            });
-        }, 600);
-    }
-
-    // 切换操作下拉菜单
-    toggleActionDropdown(configId) {
-        console.log('toggleActionDropdown called with configId:', configId); // 调试日志
-        
-        const dropdown = document.getElementById(`dropdown-${configId}`);
-        const toggleBtn = dropdown?.previousElementSibling;
-        
-        console.log('dropdown:', dropdown, 'toggleBtn:', toggleBtn); // 调试日志
-        
-        if (!dropdown || !toggleBtn) {
-            console.warn('dropdown or toggleBtn not found');
-            return;
-        }
-        
-        // 关闭其他所有下拉菜单
-        document.querySelectorAll('.action-dropdown-menu.show').forEach(menu => {
-            if (menu.id !== `dropdown-${configId}`) {
-                menu.classList.remove('show');
-                const btn = menu.previousElementSibling;
-                if (btn) btn.classList.remove('active');
-            }
-        });
-        
-        // 切换当前下拉菜单
-        const isShowing = dropdown.classList.contains('show');
-        console.log('isShowing:', isShowing); // 调试日志
-        
-        if (isShowing) {
-            this.closeActionDropdown(configId);
-        } else {
-            this.openActionDropdown(configId);
-        }
-    }
-
-    // 打开操作下拉菜单
-    openActionDropdown(configId) {
-        const dropdown = document.getElementById(`dropdown-${configId}`);
-        const toggleBtn = dropdown?.previousElementSibling;
-        const dropdownContainer = dropdown?.parentElement;
-        
-        if (!dropdown || !toggleBtn || !dropdownContainer) return;
-        
-        dropdown.classList.add('show');
-        toggleBtn.classList.add('active');
-        
-        console.log('dropdown opened'); // 调试日志
-        
-        // 点击外部关闭下拉菜单
-        const closeOnClickOutside = (e) => {
-            if (!dropdown.contains(e.target) && !toggleBtn.contains(e.target)) {
-                this.closeActionDropdown(configId);
-                document.removeEventListener('click', closeOnClickOutside);
-            }
-        };
-        
-        // 鼠标离开下拉菜单容器时关闭（带延迟）
-        const closeOnMouseLeave = () => {
-            // 添加即将关闭的视觉提示
-            dropdown.classList.add('closing');
-            
-            // 使用延迟关闭，给用户时间重新进入菜单
-            this.dropdownCloseTimeout = setTimeout(() => {
-                this.closeActionDropdown(configId);
-                dropdownContainer.removeEventListener('mouseleave', closeOnMouseLeave);
-            }, 300); // 300ms延迟
-        };
-        
-        // 鼠标重新进入时取消关闭
-        const cancelCloseOnMouseEnter = () => {
-            if (this.dropdownCloseTimeout) {
-                clearTimeout(this.dropdownCloseTimeout);
-                this.dropdownCloseTimeout = null;
-            }
-            // 移除即将关闭的视觉提示
-            dropdown.classList.remove('closing');
-        };
-        
-        // 绑定事件
-        setTimeout(() => {
-            document.addEventListener('click', closeOnClickOutside);
-        }, 10);
-        
-        dropdownContainer.addEventListener('mouseleave', closeOnMouseLeave);
-        dropdownContainer.addEventListener('mouseenter', cancelCloseOnMouseEnter);
-        
-        // 滚动时关闭下拉菜单
-        const closeOnScroll = () => {
-            this.closeActionDropdown(configId);
-            window.removeEventListener('scroll', closeOnScroll);
-        };
-        
-        // 窗口大小改变时关闭下拉菜单
-        const closeOnResize = () => {
-            this.closeActionDropdown(configId);
-            window.removeEventListener('resize', closeOnResize);
-        };
-        
-        window.addEventListener('scroll', closeOnScroll);
-        window.addEventListener('resize', closeOnResize);
-        
-        // 存储事件处理器引用以便清理
-        this.activeDropdownEvents = {
-            configId,
-            closeOnClickOutside,
-            closeOnMouseLeave,
-            cancelCloseOnMouseEnter,
-            closeOnScroll,
-            closeOnResize,
-            dropdownContainer
-        };
-    }
-
-    // 关闭操作下拉菜单
-    closeActionDropdown(configId) {
-        const dropdown = document.getElementById(`dropdown-${configId}`);
-        const toggleBtn = dropdown?.previousElementSibling;
-        
-        if (dropdown) {
-            dropdown.classList.remove('show', 'closing');
-        }
-        if (toggleBtn) {
-            toggleBtn.classList.remove('active');
-        }
-        
-        // 清理超时器
-        if (this.dropdownCloseTimeout) {
-            clearTimeout(this.dropdownCloseTimeout);
-            this.dropdownCloseTimeout = null;
-        }
-        
-        // 清理事件监听器
-        if (this.activeDropdownEvents && this.activeDropdownEvents.configId === configId) {
-            const { 
-                closeOnClickOutside, 
-                closeOnMouseLeave, 
-                cancelCloseOnMouseEnter, 
-                closeOnScroll, 
-                closeOnResize, 
-                dropdownContainer 
-            } = this.activeDropdownEvents;
-            
-            document.removeEventListener('click', closeOnClickOutside);
-            window.removeEventListener('scroll', closeOnScroll);
-            window.removeEventListener('resize', closeOnResize);
-            
-            if (dropdownContainer) {
-                dropdownContainer.removeEventListener('mouseleave', closeOnMouseLeave);
-                dropdownContainer.removeEventListener('mouseenter', cancelCloseOnMouseEnter);
-            }
-            
-            this.activeDropdownEvents = null;
-        }
-        
-        console.log('dropdown closed'); // 调试日志
-    }
-
-    // 处理下拉菜单项点击事件
-    handleDropdownAction(actionName, configId) {
-        console.log('handleDropdownAction called:', actionName, configId); // 调试日志
-        
-        // 先关闭下拉菜单
-        this.closeActionDropdown(configId);
-        
-        // 短暂延迟后执行操作，确保菜单关闭动画完成
-        setTimeout(() => {
-            switch (actionName) {
-                case 'editConfig':
-                    this.editConfig(configId);
-                    break;
-                case 'exportSingleConfig':
-                    this.exportSingleConfig(configId);
-                    break;
-                case 'showModificationHistory':
-                    this.showModificationHistory(configId);
-                    break;
-                default:
-                    console.warn('Unknown action:', actionName);
-            }
-        }, 100); // 100ms延迟，让关闭动画完成
-    }
-
-    // 渲染配置描述，支持展开/折叠
-    renderConfigDescription(description, configId) {
-        const descriptionId = `desc-${configId}`;
-        const maxLength = 80;
-        const needsToggle = description.length > maxLength;
-        
-        if (!needsToggle) {
-            return `<div class="config-item-description">${this.escapeHtml(description)}</div>`;
-        }
-        
-        const shortText = description.substring(0, maxLength);
-        
-        return `
-            <div class="config-item-description" id="${descriptionId}">
-                <span class="description-text">${this.escapeHtml(shortText)}...</span>
-                <span class="description-full" style="display: none;">${this.escapeHtml(description)}</span>
-                <button class="description-toggle" onclick="window.testApp.toggleConfigDescription('${descriptionId}')" title="Toggle description">
-                    <i class="fas fa-chevron-down"></i>
-                </button>
-            </div>
-        `;
-    }
-
-    // 切换配置描述的展开/折叠状态
-    toggleConfigDescription(descriptionId) {
-        const descElement = document.getElementById(descriptionId);
-        if (!descElement) return;
-        
-        const shortText = descElement.querySelector('.description-text');
-        const fullText = descElement.querySelector('.description-full');
-        const toggleBtn = descElement.querySelector('.description-toggle');
-        const icon = toggleBtn.querySelector('i');
-        
-        const isExpanded = fullText.style.display !== 'none';
-        
-        if (isExpanded) {
-            // 折叠
-            shortText.style.display = 'inline';
-            fullText.style.display = 'none';
-            icon.className = 'fas fa-chevron-down';
-            toggleBtn.classList.remove('expanded');
-            descElement.classList.remove('expanded');
-        } else {
-            // 展开
-            shortText.style.display = 'none';
-            fullText.style.display = 'inline';
-            icon.className = 'fas fa-chevron-up';
-            toggleBtn.classList.add('expanded');
-            descElement.classList.add('expanded');
-        }
-    }
-
-    // HTML转义函数，防止XSS攻击
-    escapeHtml(text) {
-        const div = document.createElement('div');
-        div.textContent = text;
-        return div.innerHTML;
-    }
-
-    // 更新保存按钮状态
-    updateSaveButton() {
-        const saveBtn = document.getElementById('saveConfigBtn');
-        if (!saveBtn) return;
-        
-        const hasSelections = this.selectedTests.length > 0;
-        saveBtn.disabled = !hasSelections;
-        
-        if (hasSelections) {
-            saveBtn.innerHTML = `<i class="fas fa-save"></i> Save config (${this.selectedTests.length})`;
-        } else {
-            saveBtn.innerHTML = `<i class="fas fa-save"></i> Save config`;
-        }
-    }
-
-    // 更新生成按钮状态
-    updateGenerateButton() {
-        const generateBtn = document.getElementById('generateBtn');
-        const clearBtn = document.getElementById('clearAllBtn');
-        
-        if (!generateBtn || !clearBtn) return;
-        
-        const hasSelections = this.selectedTests.length > 0;
-        
-        // 更新生成按钮
-        generateBtn.disabled = !hasSelections;
-        if (hasSelections) {
-            generateBtn.classList.add('ready');
-            generateBtn.innerHTML = `<i class="fas fa-terminal"></i> Generate (${this.selectedTests.length})`;
-        } else {
-            generateBtn.classList.remove('ready');
-            generateBtn.innerHTML = `<i class="fas fa-terminal"></i> Generate`;
-        }
-        
-        // 更新清空按钮
-        clearBtn.disabled = !hasSelections;
-        if (hasSelections) {
-            clearBtn.classList.add('ready');
-            clearBtn.innerHTML = `<i class="fas fa-trash-alt"></i> Clear (${this.selectedTests.length})`;
-        } else {
-            clearBtn.classList.remove('ready');
-            clearBtn.innerHTML = `<i class="fas fa-trash-alt"></i> Clear`;
-        }
-    }
-
-    // 显示保存配置模态框
-    showSaveConfigModal() {
-        if (this.selectedTests.length === 0) {
-            this.showNotification('Please select test items first', 'warning');
-            return;
-        }
-
-        const modal = document.getElementById('saveConfigModal');
-        const nameInput = document.getElementById('configName');
-        const descInput = document.getElementById('configDescription');
-        
-        // 生成智能的配置名称（使用增强版本，包含功能提示）
-        const suggestedName = this.generateSmartConfigNameWithFeature();
-        nameInput.value = suggestedName;
-        descInput.value = '';
-        
-        // 更新预览
-        this.updateConfigPreview();
-        
-        // 绑定事件
-        this.bindSaveConfigModalEvents();
-        
-        modal.style.display = 'flex';
-    }
-
-    // 生成智能的配置名称
-    generateSmartConfigName() {
-        const today = new Date().toISOString().slice(0, 10);
-        const basePrefix = `config-${today}`;
-        
-        // 检查是否已存在相同日期的配置
-        const existingConfigs = this.savedConfigs.filter(config => 
-            config.name.startsWith(basePrefix)
-        );
-        
-        if (existingConfigs.length === 0) {
-            // 如果没有同日期的配置，使用基础名称
-            return basePrefix;
-        }
-        
-        // 如果存在同日期的配置，添加序号
-        let counter = 1;
-        let suggestedName;
-        
-        do {
-            suggestedName = `${basePrefix}-${counter}`;
-            counter++;
-        } while (this.savedConfigs.some(config => config.name === suggestedName));
-        
-        return suggestedName;
-    }
-
-    // 生成带功能提示的智能配置名称（备选方案）
-    generateSmartConfigNameWithFeature() {
-        const today = new Date().toISOString().slice(0, 10);
-        const basePrefix = `config-${today}`;
-        
-        // 获取主要功能组或功能名称作为提示
-        let featureHint = '';
-        if (this.selectedTests.length > 0) {
-            // 统计最常见的功能组
-            const groupCounts = {};
-            this.selectedTests.forEach(test => {
-                const groupName = test.groupName || 'unknown';
-                const shortGroupName = groupName.toLowerCase()
-                    .replace(/\s+/g, '_')
-                    .replace(/[^a-z0-9_]/g, '')
-                    .substring(0, 15); // 限制长度
-                groupCounts[shortGroupName] = (groupCounts[shortGroupName] || 0) + 1;
-            });
-            
-            // 找出最常见的功能组
-            const mostCommonGroup = Object.keys(groupCounts).reduce((a, b) => 
-                groupCounts[a] > groupCounts[b] ? a : b
-            );
-            
-            if (mostCommonGroup && mostCommonGroup !== 'unknown') {
-                featureHint = `-${mostCommonGroup}`;
-            }
-        }
-        
-        const baseNameWithFeature = `${basePrefix}${featureHint}`;
-        
-        // 检查是否已存在相同名称的配置
-        const existingConfigs = this.savedConfigs.filter(config => 
-            config.name.startsWith(baseNameWithFeature)
-        );
-        
-        if (existingConfigs.length === 0) {
-            return baseNameWithFeature;
-        }
-        
-        // 如果存在，添加序号
-        let counter = 1;
-        let suggestedName;
-        
-        do {
-            suggestedName = `${baseNameWithFeature}-${counter}`;
-            counter++;
-        } while (this.savedConfigs.some(config => config.name === suggestedName));
-        
-        return suggestedName;
-    }
-
-    // 生成替代配置名称（用于处理重复名称）
-    generateAlternateName(originalName) {
-        // 检查原名称是否已经有序号
-        const numberMatch = originalName.match(/^(.+)-(\d+)$/);
-        let baseName, startCounter;
-        
-        if (numberMatch) {
-            // 如果已经有序号，从该序号开始递增
-            baseName = numberMatch[1];
-            startCounter = parseInt(numberMatch[2]) + 1;
-        } else {
-            // 如果没有序号，添加序号从1开始
-            baseName = originalName;
-            startCounter = 1;
-        }
-        
-        // 找到可用的序号
-        let counter = startCounter;
-        let alternateName;
-        
-        do {
-            alternateName = `${baseName}-${counter}`;
-            counter++;
-        } while (this.savedConfigs.some(config => config.name === alternateName));
-        
-        return alternateName;
-    }
-
-    // 更新配置预览
-    updateConfigPreview() {
-        const preview = document.getElementById('configPreview');
-        if (!preview) return;
-        
-        let html = '';
-        this.selectedTests.forEach(test => {
-            html += `
-                <div class="preview-item">
-                    <span>${test.featureName}</span>
-                    <span>${test.testType} (${formatTime(test.time)})</span>
-                </div>
-            `;
-        });
-        
-        const totalTime = this.selectedTests.reduce((sum, test) => sum + test.time, 0);
-        html += `
-            <div class="preview-item" style="border-top: 2px solid var(--primary-color); margin-top: 8px; padding-top: 8px; font-weight: bold;">
-                <span>Total</span>
-                <span>${this.selectedTests.length} items · ${formatTime(totalTime)}</span>
-            </div>
-        `;
-        
-        preview.innerHTML = html;
-    }
-
-    // 绑定保存配置模态框事件
-    bindSaveConfigModalEvents() {
-        const modal = document.getElementById('saveConfigModal');
-        const confirmBtn = document.getElementById('confirmSaveConfig');
-        const cancelBtn = document.getElementById('cancelSaveConfig');
-        const closeBtn = document.getElementById('closeSaveModal');
-        const regenerateBtn = document.getElementById('regenerateConfigName');
-        const nameInput = document.getElementById('configName');
-        const descInput = document.getElementById('configDescription');
-        
-        // 移除旧的事件监听器（如果存在）
-        confirmBtn.replaceWith(confirmBtn.cloneNode(true));
-        cancelBtn.replaceWith(cancelBtn.cloneNode(true));
-        closeBtn.replaceWith(closeBtn.cloneNode(true));
-        regenerateBtn.replaceWith(regenerateBtn.cloneNode(true));
-        nameInput.replaceWith(nameInput.cloneNode(true));
-        descInput.replaceWith(descInput.cloneNode(true));
-        
-        // 重新获取元素引用
-        const newConfirmBtn = document.getElementById('confirmSaveConfig');
-        const newCancelBtn = document.getElementById('cancelSaveConfig');
-        const newCloseBtn = document.getElementById('closeSaveModal');
-        const newRegenerateBtn = document.getElementById('regenerateConfigName');
-        const newNameInput = document.getElementById('configName');
-        const newDescInput = document.getElementById('configDescription');
-        
-        newConfirmBtn.addEventListener('click', () => this.saveCurrentConfig());
-        newCancelBtn.addEventListener('click', () => this.closeSaveConfigModal());
-        newCloseBtn.addEventListener('click', () => this.closeSaveConfigModal());
-        
-        // 重新生成配置名称
-        newRegenerateBtn.addEventListener('click', () => {
-            const suggestedName = this.generateSmartConfigNameWithFeature();
-            newNameInput.value = suggestedName;
-            this.updateConfigPreview();
-            this.showNotification('已生成新的智能配置名称', 'success');
-        });
-        
-        // 实时更新预览
-        newNameInput.addEventListener('input', () => this.updateConfigPreview());
-        newDescInput.addEventListener('input', () => this.updateConfigPreview());
-        
-        // 点击背景关闭
-        modal.addEventListener('click', (e) => {
-            if (e.target === modal) this.closeSaveConfigModal();
-        });
-    }
-
-    // 保存当前配置
-    async saveCurrentConfig() {
-        const nameInput = document.getElementById('configName');
-        const descInput = document.getElementById('configDescription');
-        
-        const name = nameInput.value.trim();
-        if (!name) {
-            this.showNotification('请输入配置名称', 'warning');
-            nameInput.focus();
-            return;
-        }
-        
-        // 检查名称是否重复
-        if (this.savedConfigs.some(config => config.name === name)) {
-            // 自动生成替代名称
-            const alternateName = this.generateAlternateName(name);
-            const confirmed = confirm(`配置名称 "${name}" 已存在。\n\n是否使用建议名称 "${alternateName}"？\n\n点击"确定"使用建议名称，点击"取消"手动修改。`);
-            
-            if (confirmed) {
-                nameInput.value = alternateName;
-                // 递归调用以防建议名称也重复
-                this.saveCurrentConfig();
-                return;
-            } else {
-                nameInput.focus();
-                nameInput.select(); // 选中文本以便用户修改
-                return;
-            }
-        }
-        
-        const config = {
-            id: Date.now().toString(),
-            name: name,
-            description: descInput.value.trim(),
-            tests: [...this.selectedTests],
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString()
-        };
-        
-        this.savedConfigs.push(config);
-        await this.saveSavedConfigs();
-        // 更新过滤列表
-        this.filteredConfigs = [...this.savedConfigs];
-        this.filteredConfigsForModal = [...this.savedConfigs];
-        this.updateConfigHistoryDisplay();
-        this.closeSaveConfigModal();
-        
-        this.showNotification(`配置 "${name}" 保存成功`, 'success');
-    }
-
-    // 关闭保存配置模态框
-    closeSaveConfigModal() {
-        document.getElementById('saveConfigModal').style.display = 'none';
-    }
-
-    // Load config
-    applyConfig(configId) {
-        const config = this.savedConfigs.find(c => c.id === configId);
-        if (!config) {
-            this.showNotification('Config not found', 'error');
-            return;
-        }
-        
-        // Clear current selections
-        this.clearAllSelections();
-        
-        // Set active config state
-        this.activeConfig = {
-            id: config.id,
-            name: config.name,
-            originalTests: JSON.parse(JSON.stringify(config.tests)) // Deep copy original state
-        };
-        this.hasUnsavedChanges = false;
-        
-        // Apply config
-        this.selectedTests = [...config.tests];
-        
-        // Update radio button states
-        config.tests.forEach(test => {
-            const radio = document.querySelector(`input[data-feature-id="${test.featureId}"][value="${test.testType}"]`);
-            if (radio) {
-                radio.checked = true;
-            }
-        });
-        
-        // Update display
-        this.updateDisplay();
-        this.updateActiveConfigIndicator();
-        this.updateConfigHistoryDisplay(); // Refresh config history to highlight current config
-        
-        // Auto-generate command for user to copy
-        this.generateCommand();
-        
-        this.showNotification(`Config "${config.name}" loaded and command generated`, 'success');
-    }
-
-    // Edit config
-    async editConfig(configId) {
-        const config = this.savedConfigs.find(c => c.id === configId);
-        if (!config) {
-            this.showNotification('Config not found', 'error');
-            return;
-        }
-        
-        // Edit config name
-        const newName = prompt('Enter new config name:', config.name);
-        if (newName && newName.trim() && newName.trim() !== config.name) {
-            const trimmedName = newName.trim();
-            
-            // Check for duplicate names
-            if (this.savedConfigs.some(c => c.name === trimmedName && c.id !== configId)) {
-                this.showNotification('Config name already exists', 'warning');
-                return;
-            }
-            
-            config.name = trimmedName;
-            config.updatedAt = new Date().toISOString();
-            await this.saveSavedConfigs();
-            this.updateConfigHistoryDisplay();
-            this.showNotification('Config name updated', 'success');
-        }
-    }
-
-    // Delete config
-    async deleteConfig(configId) {
-        const config = this.savedConfigs.find(c => c.id === configId);
-        if (!config) return;
-        
-        // 如果删除的是当前活跃配置，清除活跃状态
-        if (this.activeConfig && this.activeConfig.id === configId) {
-            this.clearActiveConfig();
-        }
-        
-        if (confirm(`Are you sure you want to delete config "${config.name}"?`)) {
-            this.savedConfigs = this.savedConfigs.filter(c => c.id !== configId);
-            await this.saveSavedConfigs();
-            // Update filtered lists
-            this.filteredConfigs = [...this.savedConfigs];
-            this.filteredConfigsForModal = [...this.savedConfigs];
-            this.updateConfigHistoryDisplay();
-            this.showNotification('Config deleted', 'info');
-        }
-    }
-
-    // ===== 活跃配置管理方法 =====
-    
-    // 清除活跃配置状态
-    clearActiveConfig() {
-        this.activeConfig = null;
-        this.hasUnsavedChanges = false;
-        this.updateActiveConfigIndicator();
-        this.updateConfigHistoryDisplay(); // 刷新显示以移除高亮
-    }
-    
-    // 检测配置变更
-    detectConfigChanges() {
-        if (!this.activeConfig) {
-            this.hasUnsavedChanges = false;
-            return;
-        }
-        
-        // 比较当前选择和原始配置
-        const currentTests = this.selectedTests;
-        const originalTests = this.activeConfig.originalTests;
-        
-        // 简单的数组比较：检查长度和内容
-        if (currentTests.length !== originalTests.length) {
-            this.hasUnsavedChanges = true;
-        } else {
-            // 详细比较每个测试项
-            this.hasUnsavedChanges = !this.isTestArraysEqual(currentTests, originalTests);
-        }
-        
-        this.updateActiveConfigIndicator();
-    }
-    
-    // 比较两个测试数组是否相等
-    isTestArraysEqual(tests1, tests2) {
-        if (tests1.length !== tests2.length) return false;
-        
-        // 创建用于比较的标识符集合
-        const set1 = new Set(tests1.map(t => `${t.featureId}-${t.testType}`));
-        const set2 = new Set(tests2.map(t => `${t.featureId}-${t.testType}`));
-        
-        if (set1.size !== set2.size) return false;
-        
-        for (let item of set1) {
-            if (!set2.has(item)) return false;
-        }
-        
-        return true;
-    }
-    
-    // 更新活跃配置指示器
-    updateActiveConfigIndicator() {
-        const container = document.getElementById('activeConfigIndicator');
-        if (!container) return;
-        
-        if (!this.activeConfig) {
-            container.style.display = 'none';
-            return;
-        }
-        
-        container.style.display = 'block';
-        
-        const statusClass = this.hasUnsavedChanges ? 'modified' : 'clean';
-        const statusIcon = this.hasUnsavedChanges ? 'fas fa-edit text-warning' : 'fas fa-check-circle text-success';
-        const statusText = this.hasUnsavedChanges ? 'Modified' : 'Synced';
-        
-        container.innerHTML = `
-            <div class="active-config-info ${statusClass}">
-                <div class="config-status-header">
-                    <i class="${statusIcon}"></i>
-                    <span class="config-status-text">${statusText}</span>
-                    <button class="btn-cancel-edit" onclick="window.testApp.clearActiveConfig()" title="Cancel Edit">
-                        <i class="fas fa-times"></i>
-                    </button>
-                </div>
-                <div class="config-name">Editing: ${this.activeConfig.name}</div>
-                ${this.hasUnsavedChanges ? `
-                    <div class="config-actions">
-                        <button class="btn btn-small btn-primary" onclick="window.testApp.updateActiveConfig()">
-                            <i class="fas fa-save"></i> Update Config
-                        </button>
-                        <button class="btn btn-small btn-secondary" onclick="window.testApp.revertToOriginalConfig()">
-                            <i class="fas fa-undo"></i> Revert
-                        </button>
-                    </div>
-                ` : ''}
-            </div>
-        `;
-    }
-    
-    // 更新当前活跃配置
-    async updateActiveConfig() {
-        if (!this.activeConfig || !this.hasUnsavedChanges) return;
-        
-        const config = this.savedConfigs.find(c => c.id === this.activeConfig.id);
-        if (!config) {
-            this.showNotification('配置不存在', 'error');
-            this.clearActiveConfig();
-            return;
-        }
-        
-        // 显示修改确认模态框
-        this.showModificationModal(config);
-    }
-
-    // 显示修改确认模态框
-    showModificationModal(config) {
-        // 生成变更摘要
-        const changeSummary = this.generateChangeSummary(this.activeConfig.originalTests, this.selectedTests);
-        
-        const modal = document.getElementById('modificationModal') || this.createModificationModal();
-        
-        // 填充变更摘要
-        document.getElementById('changeSummary').innerHTML = changeSummary;
-        
-        // 清空输入框
-        document.getElementById('modificationReason').value = '';
-        document.getElementById('modifierName').value = localStorage.getItem('lastModifierName') || '';
-        
-        // 设置当前配置引用
-        this.currentModifyingConfig = config;
-        
-        modal.style.display = 'flex';
-    }
-
-    // 创建修改确认模态框
-    createModificationModal() {
-        const modalHtml = `
-            <div id="modificationModal" class="modal" style="display: none;">
-                <div class="modal-content modal-large">
-                    <div class="modal-header">
-                        <h4><i class="fas fa-edit"></i> 确认配置修改</h4>
-                        <button class="close-modal" onclick="window.testApp.closeModificationModal()">×</button>
-                    </div>
-                    <div class="modal-body">
-                        <div class="modification-summary">
-                            <h5><i class="fas fa-list-alt"></i> 变更摘要</h5>
-                            <div id="changeSummary" class="change-summary-content">
-                                <!-- 动态生成的变更内容 -->
-                            </div>
-                        </div>
-                        
-                        <div class="modification-form">
-                            <div class="form-group">
-                                <label for="modificationReason">
-                                    <i class="fas fa-comment-alt"></i> 修改原因 <span class="optional-label">(可选)</span>
-                                </label>
-                                <textarea id="modificationReason" class="form-textarea" rows="3" 
-                                    placeholder="请描述修改原因或目的..."></textarea>
-                                <small class="form-hint">例如：根据新需求添加smoke测试、移除过期的回归测试等</small>
-                            </div>
-                            
-                            <div class="form-group">
-                                <label for="modifierName">
-                                    <i class="fas fa-user"></i> 修改人 <span class="optional-label">(可选)</span>
-                                </label>
-                                <input type="text" id="modifierName" class="form-input" 
-                                    placeholder="请输入您的姓名或标识...">
-                                <small class="form-hint">系统会记住此信息以便下次自动填充</small>
-                            </div>
-                        </div>
-                    </div>
-                    <div class="modal-footer">
-                        <button class="btn btn-secondary" onclick="window.testApp.closeModificationModal()">
-                            <i class="fas fa-times"></i> 取消
-                        </button>
-                        <button class="btn btn-primary" onclick="window.testApp.confirmModification()">
-                            <i class="fas fa-save"></i> 确认更新
-                        </button>
-                    </div>
-                </div>
-            </div>
-        `;
-        
-        document.body.insertAdjacentHTML('beforeend', modalHtml);
-        return document.getElementById('modificationModal');
-    }
-
-    // 生成变更摘要
-    generateChangeSummary(originalTests, currentTests) {
-        const changes = this.detectDetailedChanges(originalTests, currentTests);
-        
-        if (changes.added.length === 0 && changes.removed.length === 0) {
-            return '<p class="no-changes">未检测到实质性变更</p>';
-        }
-        
-        let html = '<div class="changes-container">';
-        
-        if (changes.added.length > 0) {
-            html += `
-                <div class="change-section added">
-                    <h6><i class="fas fa-plus-circle text-success"></i> 新增 ${changes.added.length} 个测试标签</h6>
-                    <div class="change-items">
-                        ${changes.added.map(test => `
-                            <span class="change-tag added-tag">
-                                <i class="fas fa-tag"></i> ${test.testType}.${test.featureName}
-                                <small>(${formatTime(test.time)})</small>
-                            </span>
-                        `).join('')}
-                    </div>
-                </div>
-            `;
-        }
-        
-        if (changes.removed.length > 0) {
-            html += `
-                <div class="change-section removed">
-                    <h6><i class="fas fa-minus-circle text-danger"></i> 移除 ${changes.removed.length} 个测试标签</h6>
-                    <div class="change-items">
-                        ${changes.removed.map(test => `
-                            <span class="change-tag removed-tag">
-                                <i class="fas fa-tag"></i> ${test.testType}.${test.featureName}
-                                <small>(${formatTime(test.time)})</small>
-                            </span>
-                        `).join('')}
-                    </div>
-                </div>
-            `;
-        }
-        
-        // 添加时间差异统计
-        const originalTime = originalTests.reduce((sum, test) => sum + test.time, 0);
-        const currentTime = currentTests.reduce((sum, test) => sum + test.time, 0);
-        const timeDiff = currentTime - originalTime;
-        
-        html += `
-            <div class="change-summary-stats">
-                <div class="time-impact ${timeDiff > 0 ? 'increased' : timeDiff < 0 ? 'decreased' : 'neutral'}">
-                    <i class="fas fa-clock"></i> 总时间变化: 
-                    ${timeDiff > 0 ? '+' : ''}${formatTime(Math.abs(timeDiff))}
-                    ${timeDiff > 0 ? '(增加)' : timeDiff < 0 ? '(减少)' : '(无变化)'}
-                </div>
-                <div class="count-impact">
-                    <i class="fas fa-hashtag"></i> 标签数量: ${originalTests.length} → ${currentTests.length}
-                    (${currentTests.length > originalTests.length ? '+' : ''}${currentTests.length - originalTests.length})
-                </div>
-            </div>
-        `;
-        
-        html += '</div>';
-        return html;
-    }
-
-    // 检测详细变更
-    detectDetailedChanges(originalTests, currentTests) {
-        const originalSet = new Map(originalTests.map(t => [`${t.featureId}-${t.testType}`, t]));
-        const currentSet = new Map(currentTests.map(t => [`${t.featureId}-${t.testType}`, t]));
-        
-        const added = [];
-        const removed = [];
-        
-        // 检测新增的测试
-        for (const [key, test] of currentSet) {
-            if (!originalSet.has(key)) {
-                added.push(test);
-            }
-        }
-        
-        // 检测移除的测试
-        for (const [key, test] of originalSet) {
-            if (!currentSet.has(key)) {
-                removed.push(test);
-            }
-        }
-        
-        return { added, removed };
-    }
-
-    // 关闭修改确认模态框
-    closeModificationModal() {
-        const modal = document.getElementById('modificationModal');
-        if (modal) {
-            modal.style.display = 'none';
-        }
-        this.currentModifyingConfig = null;
-    }
-
-    // 确认修改
-    async confirmModification() {
-        if (!this.currentModifyingConfig) return;
-        
-        const reason = document.getElementById('modificationReason').value.trim();
-        const modifier = document.getElementById('modifierName').value.trim();
-        
-        // 保存修改人信息到localStorage
-        if (modifier) {
-            localStorage.setItem('lastModifierName', modifier);
-        }
-        
-        await this.performConfigUpdate(this.currentModifyingConfig, reason, modifier);
-        this.closeModificationModal();
-    }
-
-    // 执行配置更新
-    async performConfigUpdate(config, reason, modifier) {
-        // 生成修改记录
-        const changes = this.detectDetailedChanges(this.activeConfig.originalTests, this.selectedTests);
-        const modificationRecord = {
-            id: Date.now().toString() + Math.random().toString(36).substr(2, 9),
-            timestamp: new Date().toISOString(),
-            modifier: modifier || 'User',
-            reason: reason || '',
-            changes: {
-                added: changes.added.length,
-                removed: changes.removed.length,
-                addedItems: changes.added.map(t => ({ testType: t.testType, featureName: t.featureName, time: t.time })),
-                removedItems: changes.removed.map(t => ({ testType: t.testType, featureName: t.featureName, time: t.time }))
-            },
-            beforeCount: this.activeConfig.originalTests.length,
-            afterCount: this.selectedTests.length,
-            timeDiff: this.selectedTests.reduce((sum, test) => sum + test.time, 0) - 
-                     this.activeConfig.originalTests.reduce((sum, test) => sum + test.time, 0)
-        };
-        
-        // 初始化修改历史数组（如果不存在）
-        if (!config.modificationHistory) {
-            config.modificationHistory = [];
-        }
-        
-        // 添加修改记录
-        config.modificationHistory.unshift(modificationRecord); // 最新的记录在前
-        
-        // 限制历史记录数量（保留最近50次修改）
-        if (config.modificationHistory.length > 50) {
-            config.modificationHistory = config.modificationHistory.slice(0, 50);
-        }
-        
-        // 更新配置
-        config.tests = [...this.selectedTests];
-        config.updatedAt = new Date().toISOString();
-        config.lastModifier = modifier || 'User';
-        config.lastModificationReason = reason || '';
-        
-        // 更新活跃配置的原始状态
-        this.activeConfig.originalTests = JSON.parse(JSON.stringify(this.selectedTests));
-        this.hasUnsavedChanges = false;
-        
-        // 保存到服务器
-        await this.saveSavedConfigs();
-        
-        // 更新显示
-        this.updateActiveConfigIndicator();
-        this.updateConfigHistoryDisplay();
-        this.updateConfigManagementList();
-        
-        this.showNotification(`Config "${config.name}" updated`, 'success');
-    }
-
-    // 显示修改历史
-    showModificationHistory(configId) {
-        const config = this.savedConfigs.find(c => c.id === configId);
-        if (!config || !config.modificationHistory || config.modificationHistory.length === 0) {
-            this.showNotification('No modification history found for this config', 'info');
-            return;
-        }
-
-        const modal = document.getElementById('modificationHistoryModal') || this.createModificationHistoryModal();
-        this.populateModificationHistory(config);
-        modal.style.display = 'flex';
-    }
-
-    // 创建修改历史模态框
-    createModificationHistoryModal() {
-        const modalHtml = `
-            <div id="modificationHistoryModal" class="modal" style="display: none;">
-                <div class="modal-content modal-large">
-                    <div class="modal-header">
-                        <h4><i class="fas fa-history"></i> <span id="historyConfigName">配置修改历史</span></h4>
-                        <button class="close-modal" onclick="window.testApp.closeModificationHistoryModal()">×</button>
-                    </div>
-                    <div class="modal-body">
-                        <div id="modificationHistoryContent" class="modification-history-content">
-                            <!-- 动态生成的历史内容 -->
-                        </div>
-                    </div>
-                    <div class="modal-footer">
-                        <button class="btn btn-secondary" onclick="window.testApp.closeModificationHistoryModal()">
-                            <i class="fas fa-times"></i> 关闭
-                        </button>
-                    </div>
-                </div>
-            </div>
-        `;
-        
-        document.body.insertAdjacentHTML('beforeend', modalHtml);
-        return document.getElementById('modificationHistoryModal');
-    }
-
-    // 填充修改历史内容
-    populateModificationHistory(config) {
-        document.getElementById('historyConfigName').textContent = `${config.name} - 修改历史`;
-        
-        const container = document.getElementById('modificationHistoryContent');
-        
-        if (!config.modificationHistory || config.modificationHistory.length === 0) {
-            container.innerHTML = '<p class="no-history">暂无修改历史记录</p>';
-            return;
-        }
-
-        let html = '<div class="modification-timeline">';
-        
-        config.modificationHistory.forEach((record, index) => {
-            const isFirst = index === 0;
-            const modificationDate = new Date(record.timestamp);
-            const timeAgo = this.getTimeAgo(modificationDate);
-            
-            html += `
-                <div class="timeline-item ${isFirst ? 'latest' : ''}">
-                    <div class="timeline-marker">
-                        <i class="fas fa-edit"></i>
-                    </div>
-                    <div class="timeline-content">
-                        <div class="timeline-header">
-                            <div class="timeline-title">
-                                <i class="fas fa-user"></i> ${record.modifier}
-                                ${isFirst ? '<span class="latest-badge">最新</span>' : ''}
-                            </div>
-                            <div class="timeline-time" title="${modificationDate.toLocaleString()}">
-                                ${timeAgo}
-                            </div>
-                        </div>
-                        
-                        ${record.reason ? `
-                            <div class="timeline-reason">
-                                <i class="fas fa-comment-alt"></i> ${record.reason}
-                            </div>
-                        ` : ''}
-                        
-                        <div class="timeline-changes">
-                            <div class="change-stats">
-                                ${record.changes.added > 0 ? `<span class="change-stat added">+${record.changes.added} 新增</span>` : ''}
-                                ${record.changes.removed > 0 ? `<span class="change-stat removed">-${record.changes.removed} 移除</span>` : ''}
-                                <span class="change-stat total">总计: ${record.beforeCount} → ${record.afterCount}</span>
-                                ${record.timeDiff !== 0 ? `
-                                    <span class="change-stat time ${record.timeDiff > 0 ? 'increased' : 'decreased'}">
-                                        时间: ${record.timeDiff > 0 ? '+' : ''}${formatTime(Math.abs(record.timeDiff))}
-                                    </span>
-                                ` : ''}
-                            </div>
-                            
-                            ${this.generateTimelineChangeDetails(record)}
-                        </div>
-                    </div>
-                </div>
-            `;
-        });
-        
-        html += '</div>';
-        container.innerHTML = html;
-    }
-
-    // 生成时间线变更详情
-    generateTimelineChangeDetails(record) {
-        let html = '';
-        
-        if (record.changes.addedItems && record.changes.addedItems.length > 0) {
-            html += `
-                <div class="change-details">
-                    <h6><i class="fas fa-plus-circle text-success"></i> 新增的测试标签</h6>
-                    <div class="change-tags">
-                        ${record.changes.addedItems.map(item => `
-                            <span class="change-tag added-tag">
-                                ${item.testType}.${item.featureName}
-                                <small>(${formatTime(item.time)})</small>
-                            </span>
-                        `).join('')}
-                    </div>
-                </div>
-            `;
-        }
-        
-        if (record.changes.removedItems && record.changes.removedItems.length > 0) {
-            html += `
-                <div class="change-details">
-                    <h6><i class="fas fa-minus-circle text-danger"></i> 移除的测试标签</h6>
-                    <div class="change-tags">
-                        ${record.changes.removedItems.map(item => `
-                            <span class="change-tag removed-tag">
-                                ${item.testType}.${item.featureName}
-                                <small>(${formatTime(item.time)})</small>
-                            </span>
-                        `).join('')}
-                    </div>
-                </div>
-            `;
-        }
-        
-        return html;
-    }
-
-    // 计算相对时间
-    getTimeAgo(date) {
-        const now = new Date();
-        const diffMs = now - date;
-        const diffSec = Math.floor(diffMs / 1000);
-        const diffMin = Math.floor(diffSec / 60);
-        const diffHour = Math.floor(diffMin / 60);
-        const diffDay = Math.floor(diffHour / 24);
-
-        if (diffSec < 60) return '刚刚';
-        if (diffMin < 60) return `${diffMin}分钟前`;
-        if (diffHour < 24) return `${diffHour}小时前`;
-        if (diffDay < 7) return `${diffDay}天前`;
-        if (diffDay < 30) return `${Math.floor(diffDay / 7)}周前`;
-        if (diffDay < 365) return `${Math.floor(diffDay / 30)}个月前`;
-        return `${Math.floor(diffDay / 365)}年前`;
-    }
-
-    // 关闭修改历史模态框
-    closeModificationHistoryModal() {
-        const modal = document.getElementById('modificationHistoryModal');
-        if (modal) {
-            modal.style.display = 'none';
-        }
-    }
-    
-    // 还原到原始配置
-    revertToOriginalConfig() {
-        if (!this.activeConfig) return;
-        
-        // 清空当前选择
-        this.selectedTests = [];
-        
-        // 恢复到原始状态
-        this.selectedTests = JSON.parse(JSON.stringify(this.activeConfig.originalTests));
-        
-        // 更新界面radio button状态
-        const radioButtons = document.querySelectorAll('input[type="radio"]');
-        radioButtons.forEach(radio => radio.checked = false);
-        
-        this.selectedTests.forEach(test => {
-            const radio = document.querySelector(`input[data-feature-id="${test.featureId}"][value="${test.testType}"]`);
-            if (radio) {
-                radio.checked = true;
-            }
-        });
-        
-        // 更新显示
-        this.updateDisplay();
-        this.generateCommand();
-        
-        this.showNotification('已还原到原始配置', 'info');
-    }
-
-    // 显示管理配置模态框
-    showManageConfigModal() {
-        const modal = document.getElementById('manageConfigModal');
-        // 清空模态框搜索状态
-        this.clearConfigModalSearch();
-        this.updateConfigManagementList();
-        this.bindManageConfigModalEvents();
-        modal.style.display = 'flex';
-    }
-
-    // 更新配置管理列表
-    updateConfigManagementList() {
-        const container = document.getElementById('configManagementList');
-        if (!container) return;
-
-        // 使用过滤后的配置列表
-        const configsToShow = this.filteredConfigsForModal.length > 0 ? this.filteredConfigsForModal : 
-                             (this.configModalSearchTerm ? [] : this.savedConfigs);
-
-        if (configsToShow.length === 0) {
-            if (this.configModalSearchTerm) {
-                container.innerHTML = '<p class="placeholder">No matching configs found</p>';
-            } else {
-                container.innerHTML = '<p class="placeholder">No saved configs</p>';
-            }
-            return;
-        }
-
-        let html = '';
-        configsToShow.forEach(config => {
-            const configDate = new Date(config.createdAt).toLocaleDateString();
-            const updateDate = new Date(config.updatedAt).toLocaleDateString();
-            const totalTests = config.tests.length;
-            const totalTime = config.tests.reduce((sum, test) => sum + test.time, 0);
-            
-            html += `
-                <div class="config-management-item">
-                    <div class="config-management-info">
-                        <h5>${config.name}</h5>
-                        <p>${config.description || 'No description'}</p>
-                        <p><small>Contains ${totalTests} feature tags · Total time ${formatTime(totalTime)} · Created at ${configDate}</small></p>
-                        ${config.createdAt !== config.updatedAt ? `<p><small>Last modified: ${updateDate}</small></p>` : ''}
-                    </div>
-                    <div class="config-management-actions">
-                        <button class="btn btn-small btn-success" onclick="window.testApp.applyConfig('${config.id}')" title="Load this config">
-                            <i class="fas fa-download"></i><span> Load</span>
-                        </button>
-                        <button class="btn btn-small btn-info" onclick="window.testApp.editConfig('${config.id}')" title="Edit config name">
-                            <i class="fas fa-edit"></i><span> Edit</span>
-                        </button>
-                        <button class="btn btn-small btn-secondary" onclick="window.testApp.exportSingleConfig('${config.id}')" title="Export this config">
-                            <i class="fas fa-file-export"></i><span> Export</span>
-                        </button>
-                        <button class="btn btn-small btn-warning" onclick="window.testApp.importSingleConfig('${config.id}')" title="Import and replace this config">
-                            <i class="fas fa-file-import"></i><span> Import</span>
-                        </button>
-                        <button class="btn btn-small btn-danger" onclick="window.testApp.deleteConfig('${config.id}')" title="Delete this config">
-                            <i class="fas fa-trash"></i><span> Delete</span>
-                        </button>
-                    </div>
-                </div>
-            `;
-        });
-        
-        container.innerHTML = html;
-    }
-
-    // 绑定管理配置模态框事件
-    bindManageConfigModalEvents() {
-        const modal = document.getElementById('manageConfigModal');
-        const closeBtn = document.getElementById('closeManageModal');
-        const closeFooterBtn = document.getElementById('closeManageConfig');
-        const exportBtn = document.getElementById('exportConfigs');
-        const importBtn = document.getElementById('importConfigs');
-        const importNewBtn = document.getElementById('importNewConfig');
-        const importFile = document.getElementById('importFile');
-        const importSingleFile = document.getElementById('importSingleFile');
-        const importNewFile = document.getElementById('importNewFile');
-        
-        // 移除旧的事件监听器
-        const newCloseBtn = closeBtn.cloneNode(true);
-        const newCloseFooterBtn = closeFooterBtn.cloneNode(true);
-        const newExportBtn = exportBtn.cloneNode(true);
-        const newImportBtn = importBtn.cloneNode(true);
-        const newImportNewBtn = importNewBtn.cloneNode(true);
-        
-        closeBtn.replaceWith(newCloseBtn);
-        closeFooterBtn.replaceWith(newCloseFooterBtn);
-        exportBtn.replaceWith(newExportBtn);
-        importBtn.replaceWith(newImportBtn);
-        importNewBtn.replaceWith(newImportNewBtn);
-        
-        // 重新绑定事件
-        document.getElementById('closeManageModal').addEventListener('click', () => this.closeManageConfigModal());
-        document.getElementById('closeManageConfig').addEventListener('click', () => this.closeManageConfigModal());
-        document.getElementById('exportConfigs').addEventListener('click', () => this.exportConfigs());
-        document.getElementById('importConfigs').addEventListener('click', () => document.getElementById('importFile').click());
-        document.getElementById('importNewConfig').addEventListener('click', () => this.importNewConfig());
-        
-        importFile.addEventListener('change', (e) => this.importConfigs(e));
-        importSingleFile.addEventListener('change', (e) => this.handleSingleConfigImport(e));
-        importNewFile.addEventListener('change', (e) => this.handleNewConfigImport(e));
-        
-        // 点击背景关闭
-        modal.addEventListener('click', (e) => {
-            if (e.target === modal) this.closeManageConfigModal();
-        });
-    }
-
-    // 关闭管理配置模态框
-    closeManageConfigModal() {
-        document.getElementById('manageConfigModal').style.display = 'none';
-    }
-
-    // 导出配置
-    exportConfigs() {
-        if (this.savedConfigs.length === 0) {
-            this.showNotification('No configs to export', 'warning');
-            return;
-        }
-        
-        const data = {
-            version: '1.0',
-            exportDate: new Date().toISOString(),
-            configs: this.savedConfigs
-        };
-        
-        const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `test-configs-${new Date().toISOString().slice(0, 10)}.json`;
-        a.click();
-        URL.revokeObjectURL(url);
-        
-        this.showNotification('Configs exported successfully', 'success');
-    }
-
-    // 导出单个配置
-    exportSingleConfig(configId) {
-        const config = this.savedConfigs.find(c => c.id === configId);
-        if (!config) {
-            this.showNotification('Config not found', 'error');
-            return;
-        }
-        
-        const data = {
-            version: '1.0',
-            exportDate: new Date().toISOString(),
-            type: 'single_config',
-            config: config
-        };
-        
-        const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `config-${config.name.replace(/[^a-zA-Z0-9]/g, '_')}-${new Date().toISOString().slice(0, 10)}.json`;
-        a.click();
-        URL.revokeObjectURL(url);
-        
-        this.showNotification(`Config "${config.name}" exported successfully`, 'success');
-    }
-
-    // 导入配置
-    async importConfigs(event) {
-        const file = event.target.files[0];
-        if (!file) return;
-        
-        const reader = new FileReader();
-        reader.onload = async (e) => {
-            try {
-                const data = JSON.parse(e.target.result);
-                
-                if (!data.configs || !Array.isArray(data.configs)) {
-                    throw new Error('Invalid config file format');
-                }
-                
-                let importCount = 0;
-                data.configs.forEach(config => {
-                    // 检查配置是否已存在
-                    if (!this.savedConfigs.some(c => c.name === config.name)) {
-                        // 生成新的ID以避免冲突
-                        config.id = Date.now().toString() + Math.random().toString(36).substr(2, 9);
-                        config.updatedAt = new Date().toISOString();
-                        this.savedConfigs.push(config);
-                        importCount++;
-                    }
+                        });
+                    });
+
+                    const bDel = el('button', 'btn-micro', '删除');
+                    bDel.type = 'button';
+                    bDel.addEventListener('click', () => this._openDeleteDialog(cfg, true));
+
+                    acts.appendChild(bLoad);
+                    acts.appendChild(bExp);
+                    acts.appendChild(bRep);
+                    acts.appendChild(bDel);
+
+                    row.appendChild(info);
+                    row.appendChild(acts);
+                    listWrap.appendChild(row);
                 });
-                
-                if (importCount > 0) {
-                    await this.saveSavedConfigs();
-                    // 更新过滤列表
-                    this.filteredConfigs = [...this.savedConfigs];
-                    this.filteredConfigsForModal = [...this.savedConfigs];
-                    this.updateConfigHistoryDisplay();
-                    this.updateConfigManagementList();
-                    this.showNotification(`Successfully imported ${importCount} configs`, 'success');
-                } else {
-                    this.showNotification('No new configs to import', 'info');
-                }
-                
-            } catch (error) {
-                console.error('Import failed:', error);
-                this.showNotification('Import failed: ' + error.message, 'error');
-            }
-        };
-        
-        reader.readAsText(file);
-        event.target.value = ''; // 清空文件选择
-    }
-
-    // 导入单个配置（替换现有配置）
-    importSingleConfig(configId) {
-        const config = this.savedConfigs.find(c => c.id === configId);
-        if (!config) {
-            this.showNotification('Config not found', 'error');
-            return;
-        }
-        
-        const confirmed = confirm(`This will replace the config "${config.name}" with the imported config. Are you sure?`);
-        if (!confirmed) return;
-        
-        this.pendingImportReplaceId = configId;
-        document.getElementById('importSingleFile').click();
-    }
-
-    // 处理单个配置文件导入
-    async handleSingleConfigImport(event) {
-        const file = event.target.files[0];
-        if (!file || !this.pendingImportReplaceId) return;
-        
-        const reader = new FileReader();
-        reader.onload = async (e) => {
-            try {
-                const data = JSON.parse(e.target.result);
-                
-                // 验证文件格式
-                let importConfig = null;
-                if (data.type === 'single_config' && data.config) {
-                    // 单个配置文件格式
-                    importConfig = data.config;
-                } else if (data.configs && Array.isArray(data.configs) && data.configs.length === 1) {
-                    // 包含单个配置的多配置文件格式
-                    importConfig = data.configs[0];
-                } else if (data.configs && Array.isArray(data.configs) && data.configs.length > 1) {
-                    this.showNotification('Multiple configs found. Please select a single config file or use the batch import function.', 'warning');
-                    return;
-                } else {
-                    throw new Error('Invalid single config file format');
-                }
-                
-                // 找到要替换的配置
-                const targetIndex = this.savedConfigs.findIndex(c => c.id === this.pendingImportReplaceId);
-                if (targetIndex === -1) {
-                    throw new Error('Target config not found');
-                }
-                
-                // 保留原有的ID和创建时间，更新其他信息
-                const originalConfig = this.savedConfigs[targetIndex];
-                importConfig.id = originalConfig.id;
-                importConfig.createdAt = originalConfig.createdAt;
-                importConfig.updatedAt = new Date().toISOString();
-                
-                // 替换配置
-                this.savedConfigs[targetIndex] = importConfig;
-                
-                // 如果这是当前活跃配置，清除活跃状态
-                if (this.activeConfig && this.activeConfig.id === this.pendingImportReplaceId) {
-                    this.clearActiveConfig();
-                }
-                
-                await this.saveSavedConfigs();
-                
-                // 更新过滤列表
-                this.filteredConfigs = [...this.savedConfigs];
-                this.filteredConfigsForModal = [...this.savedConfigs];
-                this.updateConfigHistoryDisplay();
-                this.updateConfigManagementList();
-                
-                this.showNotification(`Config "${importConfig.name}" imported and replaced successfully`, 'success');
-                
-            } catch (error) {
-                console.error('Single config import failed:', error);
-                this.showNotification('Import failed: ' + error.message, 'error');
-            } finally {
-                this.pendingImportReplaceId = null;
-            }
-        };
-        
-        reader.readAsText(file);
-        event.target.value = ''; // 清空文件选择
-    }
-
-    // 导入新配置
-    importNewConfig() {
-        document.getElementById('importNewFile').click();
-    }
-
-    // 处理导入新配置
-    async handleNewConfigImport(event) {
-        const file = event.target.files[0];
-        if (!file) return;
-        
-        const reader = new FileReader();
-        reader.onload = async (e) => {
-            try {
-                const data = JSON.parse(e.target.result);
-                
-                // 验证文件格式
-                let importConfig = null;
-                if (data.type === 'single_config' && data.config) {
-                    // 单个配置文件格式
-                    importConfig = data.config;
-                } else if (data.configs && Array.isArray(data.configs) && data.configs.length === 1) {
-                    // 包含单个配置的多配置文件格式
-                    importConfig = data.configs[0];
-                } else if (data.configs && Array.isArray(data.configs) && data.configs.length > 1) {
-                    this.showNotification('Multiple configs found. Please select a single config file or use the batch import function.', 'warning');
-                    return;
-                } else {
-                    throw new Error('Invalid config file format');
-                }
-                
-                // 检查配置名称是否已存在，如果存在则生成新名称
-                let newName = importConfig.name;
-                let counter = 1;
-                while (this.savedConfigs.some(c => c.name === newName)) {
-                    newName = `${importConfig.name} (${counter})`;
-                    counter++;
-                }
-                
-                // 创建新配置
-                const newConfig = {
-                    ...importConfig,
-                    id: Date.now().toString() + Math.random().toString(36).substr(2, 9),
-                    name: newName,
-                    createdAt: new Date().toISOString(),
-                    updatedAt: new Date().toISOString()
-                };
-                
-                this.savedConfigs.push(newConfig);
-                await this.saveSavedConfigs();
-                
-                // 更新过滤列表
-                this.filteredConfigs = [...this.savedConfigs];
-                this.filteredConfigsForModal = [...this.savedConfigs];
-                this.updateConfigHistoryDisplay();
-                this.updateConfigManagementList();
-                
-                this.showNotification(`Config imported as "${newConfig.name}"`, 'success');
-                
-            } catch (error) {
-                console.error('New config import failed:', error);
-                this.showNotification('Import failed: ' + error.message, 'error');
-            }
-        };
-        
-        reader.readAsText(file);
-        event.target.value = ''; // 清空文件选择
-    }
-
-    // 重写updateDisplay方法以包含配置历史更新
-    updateDisplay() {
-        this.updateTotalTime();
-        this.updateSelectedList();
-        this.updateSaveButton(); // 新增：更新保存按钮状态
-        this.updateGenerateButton(); // 新增：更新生成按钮状态
-        this.updateGroupStats(); // 新增：更新group统计信息
-        this.detectConfigChanges(); // 新增：检测配置变更
-    }
-
-    // ===== 当前数据持久化功能（服务器版） =====
-    
-    // 保存当前解析的数据到服务器
-    async saveCurrentData() {
-        try {
-            const dataToSave = {
-                ...this.currentData,
-                savedAt: new Date().toISOString(),
-                appVersion: '1.0'
             };
-            await this.serverDataManager.saveCurrentData(dataToSave);
-            console.log('✅ 当前数据已保存到服务器');
-        } catch (error) {
-            console.error('❌ 保存当前数据失败:', error);
-            this.showNotification('保存数据失败，已降级到本地存储', 'warning');
-        }
-    }
 
-    // 清除保存的当前数据
-    async clearCurrentData() {
-        try {
-            await this.serverDataManager.clearCurrentData();
-            console.log('🗑️ 已清除服务器上的当前数据');
-            this.showNotification('已清除服务器数据', 'info');
-        } catch (error) {
-            console.error('❌ 清除服务器数据失败:', error);
-            this.showNotification('清除服务器数据失败', 'error');
-        }
-    }
+            searchIn.addEventListener('input', () => {
+                this.manageSearchTerm = searchIn.value;
+                renderRows();
+            });
 
-    // 检查是否有保存的数据
-    async hasSavedData() {
-        try {
-            return await this.serverDataManager.hasSavedData();
-        } catch (error) {
-            console.error('❌ 检查服务器数据失败:', error);
-            return false;
-        }
-    }
+            renderRows();
 
-    // 获取保存数据的信息
-    async getSavedDataInfo() {
-        try {
-            return await this.serverDataManager.getDataInfo();
-        } catch (error) {
-            console.error('❌ 获取服务器数据信息失败:', error);
-            return null;
-        }
-    }
-
-    // 确认清除当前数据
-    async confirmClearCurrentData() {
-        const savedInfo = await this.getSavedDataInfo();
-        if (!savedInfo) {
-            this.showNotification('当前没有保存的数据', 'info');
-            return;
+            UI.dialog.open({
+                title: '配置管理与导入导出',
+                width: 600,
+                body: [topRow, listWrap],
+                actions: [{ label: '完成', kind: 'primary' }]
+            });
         }
 
-        const confirmMessage = `确定要清除保存的数据吗？\n\n数据来源：${savedInfo.source}\n保存时间：${new Date(savedInfo.savedAt).toLocaleString()}\n功能组数：${savedInfo.groupCount}\n\n清除后将恢复到默认测试数据。`;
-        
-        if (confirm(confirmMessage)) {
-            await this.clearCurrentData();
-            this.currentData = testFeatureData;
-            this.renderFeatureGroups();
-            this.updateDisplay();
-            await this.updateDataStatusDisplay(); // 更新数据状态显示
-            this.showNotification('已清除保存的数据，恢复到默认数据', 'success');
+        _downloadJson(filename, payload) {
+            const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = filename;
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
         }
-    }
 
-    // 重置到默认数据
-    async resetToDefaultData() {
-        const hasCustomData = this.currentData.source !== '本地测试数据';
-        
-        if (hasCustomData) {
-            const confirmMessage = `确定要重置到默认测试数据吗？\n\n当前数据：${this.currentData.source || '未知来源'}\n功能组数：${this.currentData.featureGroups.length}\n\n这将清除所有Excel解析的数据。`;
-            
-            if (confirm(confirmMessage)) {
-                await this.clearCurrentData();
-                this.currentData = testFeatureData;
-                this.renderFeatureGroups();
-                this.updateDisplay();
-                await this.updateDataStatusDisplay(); // 更新数据状态显示
-                this.showNotification('已重置到默认测试数据', 'success');
+        _exportAllConfigs() {
+            if (!this.savedConfigs.length) {
+                UI.toast('还没有保存的配置可导出', 'warning');
+                return;
             }
-        } else {
-            this.showNotification('当前已经是默认测试数据', 'info');
+            this._downloadJson(`rf-tag-configs-${new Date().toISOString().slice(0, 10)}.json`, {
+                version: '2.0',
+                exportDate: new Date().toISOString(),
+                configs: this.savedConfigs
+            });
+            UI.toast('已导出全部配置', 'success');
         }
-    }
 
-    // 显示当前数据详情（增强版）
-    async showCurrentDataDetails() {
-        const data = this.currentData;
-        const savedInfo = await this.getSavedDataInfo();
-        
-        // 计算统计信息
-        const totalFeatures = data.featureGroups.reduce((sum, group) => sum + group.features.length, 0);
-        const totalSubFeatures = data.featureGroups.reduce((sum, group) => 
-            sum + group.features.reduce((subSum, feature) => 
-                subSum + (feature.subFeatures ? feature.subFeatures.length : 0), 0), 0);
-        
-        let totalTests = 0;
-        let totalActiveTests = 0;
-        let totalEmptyTests = 0;
+        _exportSingleConfig(configId) {
+            const cfg = this.savedConfigs.find(c => c.id === configId);
+            if (!cfg) return;
+            const safe = cfg.name.replace(/[^a-zA-Z0-9_-]/g, '_');
+            this._downloadJson(`config-${safe}-${new Date().toISOString().slice(0, 10)}.json`, {
+                version: '2.0',
+                type: 'single_config',
+                exportDate: new Date().toISOString(),
+                config: cfg
+            });
+            UI.toast(`已导出 "${cfg.name}"`, 'success');
+        }
 
-        if (data.testLevels) {
-            data.featureGroups.forEach(group => {
-                group.features.forEach(feature => {
-                    Object.keys(feature.tests).forEach(testLevel => {
-                        totalTests++;
-                        if (feature.tests[testLevel].isEmpty) {
-                            totalEmptyTests++;
-                        } else {
-                            totalActiveTests++;
+        async _handleImportFile(file, mode) {
+            if (!file) return;
+            try {
+                const parsed = JSON.parse(await file.text());
+                if (mode === 'all') {
+                    const arr = Array.isArray(parsed.configs) ? parsed.configs : (parsed.config ? [parsed.config] : null);
+                    if (!arr) throw new Error('无效的配置文件格式');
+                    let added = 0;
+                    arr.forEach(raw => {
+                        const cfg = RF.normalizeConfig(raw);
+                        if (!cfg || !cfg.name) return;
+                        if (!this.savedConfigs.some(c => c.name === cfg.name)) {
+                            cfg.id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+                            cfg.updatedAt = new Date().toISOString();
+                            this.savedConfigs.push(cfg);
+                            added += 1;
                         }
                     });
-                    
-                    if (feature.subFeatures) {
-                        feature.subFeatures.forEach(subFeature => {
-                            Object.keys(subFeature.tests).forEach(testLevel => {
-                                totalTests++;
-                                if (subFeature.tests[testLevel].isEmpty) {
-                                    totalEmptyTests++;
-                                } else {
-                                    totalActiveTests++;
-                                }
-                            });
-                        });
+                    if (added > 0) {
+                        const res = await this.api.saveConfigs(this.savedConfigs);
+                        this._updateApiStatus(res.source === 'server');
+                        this._renderConfigList();
                     }
+                    UI.toast(added > 0 ? `成功导入 ${added} 个新配置` : '没有新增配置（同名已跳过）', 'info');
+                    if (UI.dialog.isOpen()) this._openManageDialog();
+                } else {
+                    const rawSingle = parsed.config || (Array.isArray(parsed.configs) && parsed.configs.length === 1 ? parsed.configs[0] : null);
+                    if (!rawSingle) throw new Error('请选择单个配置文件');
+                    const cfg = RF.normalizeConfig(rawSingle);
+
+                    if (mode === 'replace' && this.pendingReplaceConfigId) {
+                        const idx = this.savedConfigs.findIndex(c => c.id === this.pendingReplaceConfigId);
+                        if (idx === -1) throw new Error('目标配置不存在');
+                        cfg.id = this.savedConfigs[idx].id;
+                        cfg.createdAt = this.savedConfigs[idx].createdAt;
+                        cfg.updatedAt = new Date().toISOString();
+                        this.savedConfigs[idx] = cfg;
+                        if (this.activeConfig && this.activeConfig.id === this.pendingReplaceConfigId) {
+                            this.activeConfig = null;
+                            this.hasUnsavedChanges = false;
+                            this._saveSessionDraft();
+                        }
+                        this.pendingReplaceConfigId = null;
+                    } else {
+                        const baseName = cfg.name || 'imported-config';
+                        let name = baseName;
+                        let n = 1;
+                        while (this.savedConfigs.some(c => c.name === name)) {
+                            name = `${baseName} (${n++})`;
+                        }
+                        cfg.name = name;
+                        cfg.id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+                        cfg.createdAt = new Date().toISOString();
+                        cfg.updatedAt = cfg.createdAt;
+                        this.savedConfigs.unshift(cfg);
+                    }
+                    const res = await this.api.saveConfigs(this.savedConfigs);
+                    this._updateApiStatus(res.source === 'server');
+                    this._renderConfigList();
+                    this._renderOutputPanel();
+                    UI.toast(`配置 "${cfg.name}" 导入成功`, 'success');
+                    this._openManageDialog();
+                }
+            } catch (err) {
+                UI.toast(`导入失败：${err.message}`, 'error');
+            }
+        }
+
+        /* ==================== Handoff to TXT Generator (Section 8.9) ==================== */
+        _sendToTxtGenerator() {
+            const args = RF.rulesToArgs(this.rules);
+            this._saveSessionDraft();
+
+            if (this.activeConfig && !this.hasUnsavedChanges) {
+                UI.storage.setJSON(HANDOFF_SESSION_KEY, {
+                    version: 1,
+                    createdAt: new Date().toISOString(),
+                    sourceConfigId: this.activeConfig.id,
+                    sourceConfigName: this.activeConfig.name,
+                    isDirty: false,
+                    args
+                }, 'session');
+            } else if (args.length > 0) {
+                UI.storage.setJSON(HANDOFF_SESSION_KEY, {
+                    version: 1,
+                    createdAt: new Date().toISOString(),
+                    sourceConfigId: this.activeConfig ? this.activeConfig.id : null,
+                    sourceConfigName: this.activeConfig ? this.activeConfig.name : null,
+                    isDirty: true,
+                    args
+                }, 'session');
+            }
+
+            UI.nav.go('txt-generator.html');
+        }
+
+        /* ==================== Event Binding & Keyboard Navigation (8.10) ==================== */
+        _bindEvents() {
+            this.els.btnToggleLeft.addEventListener('click', () => {
+                this.els.app.classList.toggle('left-collapsed');
+            });
+
+            this.els.btnNewBlank.addEventListener('click', () => this._resetBlank());
+            this.els.btnOpenManage.addEventListener('click', () => {
+                this.manageSearchTerm = '';
+                this._openManageDialog();
+            });
+
+            this.els.cfgSearch.addEventListener('input', () => {
+                this.cfgSearchTerm = this.els.cfgSearch.value;
+                this.els.btnClearCfgSearch.hidden = !this.cfgSearchTerm;
+                this._renderConfigList();
+            });
+            this.els.btnClearCfgSearch.addEventListener('click', () => {
+                this.els.cfgSearch.value = '';
+                this.cfgSearchTerm = '';
+                this.els.btnClearCfgSearch.hidden = true;
+                this._renderConfigList();
+            });
+
+            // Top bar controls
+            this.els.teamTabs.addEventListener('click', (e) => {
+                const btn = e.target.closest('.team-btn');
+                if (!btn) return;
+                this.teamFilter = btn.dataset.team;
+                this.els.teamTabs.querySelectorAll('.team-btn').forEach(b => b.classList.toggle('active', b === btn));
+                this._renderTree();
+            });
+
+            this.els.ownerSelect.addEventListener('change', () => {
+                this.ownerFilter = this.els.ownerSelect.value;
+                this._renderTree();
+            });
+
+            const kbdHintEl = this.els.treeSearch.parentElement.querySelector('.kbd-hint');
+            const syncTreeSearchClear = () => {
+                const has = Boolean(this.searchTerm);
+                if (kbdHintEl) kbdHintEl.hidden = has;
+                this.els.btnClearTreeSearch.hidden = !has;
+            };
+
+            this.els.treeSearch.addEventListener('input', () => {
+                this.searchTerm = this.els.treeSearch.value;
+                syncTreeSearchClear();
+                this._renderTree();
+            });
+            this.els.treeSearch.addEventListener('keydown', (e) => {
+                if (e.key === 'Escape') {
+                    this.els.treeSearch.value = '';
+                    this.searchTerm = '';
+                    syncTreeSearchClear();
+                    this._renderTree();
+                    this.els.treeSearch.blur();
+                }
+            });
+            this.els.btnClearTreeSearch.addEventListener('click', () => {
+                this.els.treeSearch.value = '';
+                this.searchTerm = '';
+                syncTreeSearchClear();
+                this._renderTree();
+            });
+
+            this.els.btnOpenPalette.addEventListener('click', () => this.palette.open());
+
+            this.els.btnToggleMuted.addEventListener('click', () => {
+                this.showMutedTags = !this.showMutedTags;
+                this.els.btnToggleMuted.classList.toggle('active', this.showMutedTags);
+                this._renderTree();
+            });
+
+            this.els.btnExpandTop.addEventListener('click', () => {
+                if (!this.model) return;
+                const allTopOpen = this.model.rootNodes.every(n => this.expandedIds.has(n.id));
+                if (allTopOpen) {
+                    this.expandedIds.clear();
+                    this.els.btnExpandTop.textContent = '展开一级';
+                } else {
+                    this.model.rootNodes.forEach(n => this.expandedIds.add(n.id));
+                    this.els.btnExpandTop.textContent = '收起全部';
+                }
+                this._renderTree();
+            });
+
+            this.els.btnToggleRight.addEventListener('click', () => {
+                this.els.app.classList.toggle('right-collapsed');
+            });
+            this.els.btnCloseRight.addEventListener('click', () => {
+                this.els.app.classList.add('right-collapsed');
+            });
+
+            this.els.liveHitPill.addEventListener('click', () => {
+                this.els.app.classList.remove('right-collapsed');
+                this.els.matchedFilter.focus();
+            });
+
+            // Tree delegated clicks
+            this.els.treeScroll.addEventListener('click', (e) => {
+                const target = e.target.closest('[data-action]');
+                if (!target || !this.model) return;
+                const action = target.dataset.action;
+                const nodeId = target.dataset.nodeId;
+                if (nodeId) this.focusedNodeId = nodeId;
+
+                if (action === 'toggle-expand') {
+                    if (this.expandedIds.has(nodeId)) this.expandedIds.delete(nodeId);
+                    else this.expandedIds.add(nodeId);
+                    this._renderTree();
+                } else if (action === 'row-focus') {
+                    this._renderTree();
+                } else if (action === 'click-tag') {
+                    e.stopPropagation();
+                    this._handleTagClick(target.dataset.tag, nodeId, target, e.shiftKey);
+                } else if (action === 'toggle-owner') {
+                    e.stopPropagation();
+                    const ok = target.dataset.ownerKey;
+                    this.ownerFilter = this.ownerFilter === ok ? '' : ok;
+                    this.els.ownerSelect.value = this.ownerFilter;
+                    this._renderTree();
+                } else if (action === 'quick-level') {
+                    e.stopPropagation();
+                    this._handleQuickLevel(nodeId, target.dataset.level, target);
+                } else if (action === 'toggle-suite') {
+                    e.stopPropagation();
+                    const node = this.model.nodesById.get(nodeId);
+                    if (node) this._toggleRule('suites', this._shortSuiteExpr(node));
+                } else if (action === 'toggle-test') {
+                    e.stopPropagation();
+                    const node = this.model.nodesById.get(nodeId);
+                    if (node) this._toggleRule('tests', this._shortTestExpr(node));
+                }
+            });
+
+            // Right output controls
+            this.els.fmtSwitch.addEventListener('click', (e) => {
+                const btn = e.target.closest('[data-fmt]');
+                if (!btn) return;
+                this.outputFormat = btn.dataset.fmt;
+                this.els.fmtSwitch.querySelectorAll('.seg-btn').forEach(b => b.classList.toggle('active', b === btn));
+                this._renderOutputPanel();
+            });
+
+            this.els.btnCopyOutput.addEventListener('click', () => this._copyCurrentOutput());
+            this.els.btnSaveConfig.addEventListener('click', () => {
+                if (this.activeConfig && this.hasUnsavedChanges) this._openUpdateDialog();
+                else this._openSaveNewDialog();
+            });
+            this.els.btnSendToTxt.addEventListener('click', () => this._sendToTxtGenerator());
+
+            if (this.els.btnEditPresets) {
+                this.els.btnEditPresets.addEventListener('click', () => this._openEditPresetsDialog());
+            }
+
+            if (this.els.btnSnippetMore) {
+                this.els.btnSnippetMore.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    const rest = this.snippets.slice(3);
+                    if (!rest.length) return;
+                    UI.popover.open(this.els.btnSnippetMore, {
+                        title: '更多常用参数组',
+                        options: rest.map(snp => ({
+                            code: snp.name,
+                            meta: `${(snp.args || []).length} 条`,
+                            onSelect: () => this._applySnippet(snp)
+                        }))
+                    });
                 });
+            }
+
+            this.els.matchedFilter.addEventListener('input', () => {
+                this.matchedFilter = this.els.matchedFilter.value;
+                this._renderMatchedInspector();
+            });
+
+            // Import file inputs
+            this.els.importAllInput.addEventListener('change', (e) => {
+                this._handleImportFile(e.target.files[0], 'all');
+                e.target.value = '';
+            });
+            this.els.importSingleInput.addEventListener('change', (e) => {
+                this._handleImportFile(e.target.files[0], 'single');
+                e.target.value = '';
+            });
+            this.els.importReplaceInput.addEventListener('change', (e) => {
+                this._handleImportFile(e.target.files[0], 'replace');
+                e.target.value = '';
+            });
+
+            // Global Keyboard Shortcuts (Section 8.10)
+            document.addEventListener('keydown', (e) => {
+                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                    e.preventDefault();
+                    this._copyCurrentOutput();
+                    return;
+                }
+
+                if (UI.dialog.isOpen() || this.palette.isOpen()) return;
+
+                if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'x' || e.key === 'X' || e.code === 'KeyX')) {
+                    e.preventDefault();
+                    this.composer.toggleRuleMode();
+                    return;
+                }
+
+                const tagName = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
+                if (tagName === 'input' || tagName === 'textarea' || tagName === 'select') return;
+
+                if (e.key === '/') {
+                    e.preventDefault();
+                    this.els.treeSearch.focus();
+                    this.els.treeSearch.select();
+                    return;
+                }
+
+                if (!this.model) return;
+                const rows = Array.from(this.els.treeScroll.querySelectorAll('.tree-row'));
+                if (!rows.length) return;
+                const curIdx = rows.findIndex(r => r.dataset.nodeId === this.focusedNodeId);
+
+                if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    const next = rows[Math.min(rows.length - 1, curIdx + 1)];
+                    if (next) this._focusTreeRow(next);
+                } else if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    const prev = rows[Math.max(0, curIdx <= 0 ? 0 : curIdx - 1)];
+                    if (prev) this._focusTreeRow(prev);
+                } else if (e.key === 'ArrowRight' && curIdx >= 0) {
+                    e.preventDefault();
+                    const nid = rows[curIdx].dataset.nodeId;
+                    const node = this.model.nodesById.get(nid);
+                    if (node && node.children && node.children.length && !this.expandedIds.has(nid)) {
+                        this.expandedIds.add(nid);
+                        this._renderTree();
+                    }
+                } else if (e.key === 'ArrowLeft' && curIdx >= 0) {
+                    e.preventDefault();
+                    const nid = rows[curIdx].dataset.nodeId;
+                    const node = this.model.nodesById.get(nid);
+                    if (this.expandedIds.has(nid)) {
+                        this.expandedIds.delete(nid);
+                        this._renderTree();
+                    } else if (node && node.parentId) {
+                        this.focusedNodeId = node.parentId;
+                        this._renderTree();
+                    }
+                } else if (e.key === 'c' || e.key === 'C' || e.key === 'r' || e.key === 'R') {
+                    const targetRow = curIdx >= 0 ? rows[curIdx] : document.querySelector('.tree-row:hover');
+                    if (!targetRow) return;
+                    const nid = targetRow.dataset.nodeId;
+                    const node = this.model.nodesById.get(nid);
+                    if (!node || node.type === 'case') return;
+                    const lvl = (e.key === 'c' || e.key === 'C') ? 'ci_night' : 'regression';
+                    if ((lvl === 'ci_night' && node.ciCount === 0) || (lvl === 'regression' && node.regCount === 0)) return;
+                    e.preventDefault();
+                    this._handleQuickLevel(nid, lvl, targetRow);
+                }
             });
         }
 
-        let statusInfo = '';
-        if (savedInfo) {
-            statusInfo = `
-                <div style="background: linear-gradient(135deg, #e3f2fd 0%, #bbdefb 100%); padding: 12px; border-radius: 8px; margin-bottom: 15px; border-left: 4px solid #2196f3;">
-                    <h5 style="color: #1976d2; margin-bottom: 8px;">
-                        <i class="fas fa-save"></i> 数据已保存
-                    </h5>
-                    <div style="font-size: 0.9rem; color: #333;">
-                        <strong>保存时间：</strong>${new Date(savedInfo.savedAt).toLocaleString()}<br>
-                        <strong>数据来源：</strong>${savedInfo.source}
-                    </div>
-                </div>
-            `;
-        } else {
-            statusInfo = `
-                <div style="background: linear-gradient(135deg, #fff3e0 0%, #ffe0b2 100%); padding: 12px; border-radius: 8px; margin-bottom: 15px; border-left: 4px solid #ff9800;">
-                    <h5 style="color: #f57c00; margin-bottom: 8px;">
-                        <i class="fas fa-exclamation-triangle"></i> 数据未保存
-                    </h5>
-                    <div style="font-size: 0.9rem; color: #333;">
-                        当前使用的是默认测试数据，刷新页面后不会丢失。
-                    </div>
-                </div>
-            `;
+        _focusTreeRow(rowEl) {
+            this.focusedNodeId = rowEl.dataset.nodeId;
+            this.els.treeScroll.querySelectorAll('.tree-row.is-kb-focus').forEach(r => r.classList.remove('is-kb-focus'));
+            rowEl.classList.add('is-kb-focus');
+            rowEl.scrollIntoView({ block: 'nearest' });
         }
 
-        const detailsHtml = `
-            <div style="max-height: 400px; overflow-y: auto;">
-                ${statusInfo}
-                
-                <div style="background: linear-gradient(135deg, #e8f5e9 0%, #f1f8e9 100%); padding: 15px; border-radius: 8px; margin-bottom: 15px;">
-                    <h4 style="color: #2e7d32; margin-bottom: 10px;">
-                        <i class="fas fa-chart-bar"></i> 数据统计
-                    </h4>
-                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px;">
-                        <div style="text-align: center; background: white; padding: 10px; border-radius: 6px; border-left: 4px solid #4caf50;">
-                            <div style="font-size: 1.2rem; font-weight: bold; color: #2e7d32;">${data.featureGroups.length}</div>
-                            <div style="font-size: 0.8rem; color: #666;">feature group</div>
-                        </div>
-                        <div style="text-align: center; background: white; padding: 10px; border-radius: 6px; border-left: 4px solid #2196f3;">
-                            <div style="font-size: 1.2rem; font-weight: bold; color: #1976d2;">${totalFeatures}</div>
-                            <div style="font-size: 0.8rem; color: #666;">feature tag</div>
-                        </div>
-                        <div style="text-align: center; background: white; padding: 10px; border-radius: 6px; border-left: 4px solid #ff9800;">
-                            <div style="font-size: 1.2rem; font-weight: bold; color: #f57c00;">${totalSubFeatures}</div>
-                            <div style="font-size: 0.8rem; color: #666;">sub feature tag</div>
-                        </div>
-                        ${data.testLevels ? `
-                            <div style="text-align: center; background: white; padding: 10px; border-radius: 6px; border-left: 4px solid #9c27b0;">
-                                <div style="font-size: 1.2rem; font-weight: bold; color: #7b1fa2;">${data.testLevels.length}</div>
-                                <div style="font-size: 0.8rem; color: #666;">测试级别</div>
-                            </div>
-                            <div style="text-align: center; background: white; padding: 10px; border-radius: 6px; border-left: 4px solid #4caf50;">
-                                <div style="font-size: 1.2rem; font-weight: bold; color: #2e7d32;">${totalActiveTests}</div>
-                                <div style="font-size: 0.8rem; color: #666;">活跃测试</div>
-                            </div>
-                            <div style="text-align: center; background: white; padding: 10px; border-radius: 6px; border-left: 4px solid #9e9e9e;">
-                                <div style="font-size: 1.2rem; font-weight: bold; color: #616161;">${totalEmptyTests}</div>
-                                <div style="font-size: 0.8rem; color: #666;">空测试</div>
-                            </div>
-                        ` : ''}
-                    </div>
-                </div>
-
-                ${data.testLevels && data.testLevels.length > 0 ? `
-                    <div style="background: linear-gradient(135deg, #e3f2fd 0%, #bbdefb 100%); padding: 12px; border-radius: 8px; margin-bottom: 15px; border-left: 4px solid #2196f3;">
-                        <strong>🏷️ 测试级别 (${data.testLevels.length}个):</strong><br>
-                        <div style="margin-top: 8px; font-size: 0.9em;">
-                            ${data.testLevels.map(level => `<span style="background: white; padding: 3px 8px; border-radius: 12px; margin-right: 8px; display: inline-block; margin-bottom: 4px;">${level}</span>`).join('')}
-                        </div>
-                    </div>
-                ` : ''}
-
-                <div style="background: white; border-radius: 8px; padding: 12px; border-left: 4px solid #607d8b;">
-                    <h5 style="color: #455a64; margin-bottom: 8px;">
-                        <i class="fas fa-info-circle"></i> 详细信息
-                    </h5>
-                    <div style="font-size: 0.9rem; color: #333;">
-                        <strong>数据来源：</strong>${data.source || '未知'}<br>
-                        <strong>最后更新：</strong>${data.lastUpdated ? new Date(data.lastUpdated).toLocaleString() : '未知'}<br>
-                        ${data.savedAt ? `<strong>保存时间：</strong>${new Date(data.savedAt).toLocaleString()}<br>` : ''}
-                        <strong>应用版本：</strong>${data.appVersion || 'v1.0'}
-                    </div>
-                </div>
-            </div>
-        `;
-
-        // 使用模态框显示详情
-        this.showModal('当前数据详情', detailsHtml);
-    }
-
-    // 简单的模态框显示方法
-    showModal(title, content) {
-        // 移除已存在的模态框
-        const existingModal = document.getElementById('tempModal');
-        if (existingModal) {
-            existingModal.remove();
-        }
-
-        // 创建临时模态框
-        const modal = document.createElement('div');
-        modal.id = 'tempModal';
-        modal.className = 'modal';
-        modal.style.display = 'flex';
-        modal.innerHTML = `
-            <div class="modal-content">
-                <div class="modal-header">
-                    <h4><i class="fas fa-info-circle"></i> ${title}</h4>
-                    <button class="close-modal" onclick="document.getElementById('tempModal').remove()">&times;</button>
-                </div>
-                <div class="modal-body">
-                    ${content}
-                </div>
-                <div class="modal-footer">
-                    <button class="btn btn-secondary" onclick="document.getElementById('tempModal').remove()">
-                        <i class="fas fa-times"></i> 关闭
-                    </button>
-                </div>
-            </div>
-        `;
-
-        document.body.appendChild(modal);
-
-        // 点击背景关闭
-                 modal.addEventListener('click', (e) => {
-             if (e.target === modal) modal.remove();
-         });
-     }
-
-    // 更新数据状态显示
-    async updateDataStatusDisplay() {
-        const showCurrentDataBtn = document.getElementById('showCurrentData');
-        if (!showCurrentDataBtn) return;
-
-        const savedInfo = await this.getSavedDataInfo();
-        const isCustomData = this.currentData.source !== '本地测试数据';
-        
-        if (savedInfo) {
-            // 有保存的数据
-            showCurrentDataBtn.innerHTML = `<i class="fas fa-eye"></i> 查看当前数据 <i class="fas fa-check-circle" style="color: #28a745; margin-left: 5px;" title="数据已保存"></i>`;
-            showCurrentDataBtn.style.background = '#28a745';
-        } else if (isCustomData) {
-            // 有自定义数据但未保存
-            showCurrentDataBtn.innerHTML = `<i class="fas fa-eye"></i> 查看当前数据 <i class="fas fa-exclamation-triangle" style="color: #ffc107; margin-left: 5px;" title="数据未保存"></i>`;
-            showCurrentDataBtn.style.background = '#ffc107';
-        } else {
-            // 默认数据
-            showCurrentDataBtn.innerHTML = `<i class="fas fa-eye"></i> 查看当前数据`;
-            showCurrentDataBtn.style.background = '#17a2b8';
+        _copyCurrentOutput() {
+            const args = RF.rulesToArgs(this.rules);
+            if (!args.length) return;
+            const text = this.outputFormat === 'txt' ? RF.argsToTxtBlock(args) : RF.argsToRobotCli(args);
+            UI.copyText(text, '参数已复制到剪贴板');
         }
     }
 
-    // 计算feature group的统计信息
-    calculateGroupStats(group) {
-        let totalFeatures = 0;
-        let selectedFeatures = 0;
-        
-        // 计算所有feature（包括sub features）的总数
-        group.features.forEach(feature => {
-            totalFeatures++; // 主feature
-            
-            // 检查主feature是否被选择
-            if (this.selectedTests.some(test => test.featureId === feature.id)) {
-                selectedFeatures++;
-            }
-            
-            // 添加sub features
-            if (feature.subFeatures && feature.subFeatures.length > 0) {
-                totalFeatures += feature.subFeatures.length;
-                
-                // 检查sub features是否被选择
-                feature.subFeatures.forEach(subFeature => {
-                    if (this.selectedTests.some(test => test.featureId === subFeature.id)) {
-                        selectedFeatures++;
-                    }
-                });
-            }
-        });
-        
-        return {
-            total: totalFeatures,
-            selected: selectedFeatures
-        };
-    }
-
-    // 更新所有group的统计信息显示
-    updateGroupStats() {
-        const dataToRender = this.filteredData || this.currentData;
-        if (!dataToRender?.featureGroups) return;
-        
-        dataToRender.featureGroups.forEach(group => {
-            const stats = this.calculateGroupStats(group);
-            const statsElement = document.querySelector(`[data-group-id="${group.id}"] .group-stats`);
-            if (statsElement) {
-                const isExpanded = this.expandedGroups.has(group.id);
-                const statsClass = stats.selected > 0 ? 'has-selection' : '';
-                statsElement.innerHTML = `
-                    <span class="group-stats-item ${statsClass}">
-                        <i class="fas fa-tags"></i>
-                        Total: ${stats.total} | Selected: ${stats.selected}
-                    </span>
-                `;
-            }
-        });
-    }
-}
-
-// 格式化时间函数
-function formatTime(minutes) {
-    // 如果时间为0或空，显示为空
-    if (!minutes || minutes === 0) {
-        return '';
-    }
-    
-    const totalHours = Math.floor(minutes / 60);
-    const mins = minutes % 60;
-    
-    // 如果超过24小时，显示天数
-    if (totalHours >= 24) {
-        const days = Math.floor(totalHours / 24);
-        const remainingHours = totalHours % 24;
-        
-        let result = `${days}D`;
-        if (remainingHours > 0) {
-            result += `${remainingHours}H`;
-        }
-        if (mins > 0) {
-            result += `${mins}M`;
-        }
-        return result;
-    }
-    
-    // 小于24小时的情况
-    if (totalHours > 0) {
-        return `${totalHours}H${mins > 0 ? mins + 'M' : ''}`;
-    }
-    return `${mins}M`;
-}
-
-// 初始化应用
-if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', () => {
-        console.log('DOM加载完成，初始化应用...');
-        window.app = new TestSelectorApp();
-        window.testSelectorApp = window.app; // 保持兼容性
+        window.tagSelectorApp = new TagSelectorWorkbench();
     });
-} else {
-    console.log('DOM已加载，立即初始化应用...');
-    window.app = new TestSelectorApp();
-    window.testSelectorApp = window.app; // 保持兼容性
-}
+})();

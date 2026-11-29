@@ -1,0 +1,166 @@
+/* ==========================================================================
+   TagSelector Design Tokens — 唯一的颜色 / 字体 / 圆角 / 阴影 / 动效来源
+   修改本文件后，必须同步 suite-tag-tree.html 内 TOKENS:BEGIN ~ TOKENS:END 区块
+   ========================================================================== */
+:root {
+  color-scheme: light;
+
+  /* 表面：明度越高越靠前。纯白只给编辑框、弹层、对话框 */
+  --bg-canvas: #F9F8F5;
+  --bg-rail: #F3F1EB;
+  --bg-hover: #ECE9E0;
+  --bg-active: #E4E0D5;
+  --bg-elevated: #FFFFFF;
+  --bg-code: #F2EFE7;
+
+  /* 分隔线 */
+  --border-hairline: #E6E3DA;
+  --border-strong: #D2CEC2;
+
+  /* 文字：ink-1 正文 / ink-2 次要 / ink-3 说明 / ink-4 仅限占位与装饰 */
+  --ink-1: #1C1A17;
+  --ink-2: #4D4941;
+  --ink-3: #69635A;
+  --ink-4: #A6A094;
+
+  /* 强调色（陶土色）：使用范围见 4.2 */
+  --accent: #B85635;
+  --accent-hover: #9F4628;
+  --accent-fg: #FFFFFF;
+  --accent-text: #9F4628;
+  --accent-soft: #F6EAE4;
+  --accent-border: #E2BEB0;
+
+  /* 状态色（只用于结果提示、零命中提示、差异对比） */
+  --success-fg: #2B6A4C;
+  --success-bg: #E9F3EE;
+  --warn-fg: #8C5820;
+  --warn-bg: #F8EFE2;
+
+  /* Tag 中性底 */
+  --tag-bg: #EFECE4;
+
+  /* 焦点环（键盘可达性），不使用强调色 */
+  --focus-ring: #4D4941;
+
+  /* 阴影与遮罩 */
+  --shadow-composer: 0 8px 28px -6px rgba(28, 25, 20, 0.09), 0 2px 6px -1px rgba(28, 25, 20, 0.05);
+  --shadow-popover: 0 12px 32px -6px rgba(28, 25, 20, 0.15), 0 2px 8px -2px rgba(28, 25, 20, 0.07);
+  --backdrop: rgba(24, 22, 18, 0.34);
+
+  /* 字体（全部为系统字体，离线可用） */
+  --font-sans: "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+  --font-mono: "Cascadia Mono", "JetBrains Mono", Consolas, "SFMono-Regular", "Courier New", monospace;
+  --font-serif: Georgia, "Noto Serif SC", "Source Han Serif SC", "Songti SC", serif;
+
+  /* 字号 */
+  --fs-xs: 12px;      /* 最小字号，任何文字不得小于 12px（头像缩写例外：10px） */
+  --fs-sm: 12.5px;
+  --fs-base: 13px;
+  --fs-md: 13.5px;
+  --fs-brand: 15px;
+  --fs-title: 16px;
+  --lh-base: 1.45;
+
+  /* 圆角 */
+  --r-xs: 4px;
+  --r-sm: 6px;
+  --r-md: 10px;
+  --r-dialog: 12px;
+  --r-lg: 16px;
+  --r-pill: 999px;
+
+  /* 外壳尺寸 */
+  --rail-w: 248px;
+  --rail-w-collapsed: 46px;
+  --panel-w: 332px;
+  --topbar-h: 44px;
+  --row-h: 28px;
+
+  /* 动效 */
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --dur-fast: 120ms;
+  --dur-base: 150ms;
+
+  /* 层级 */
+  --z-composer: 15;
+  --z-rail: 25;
+  --z-drawer: 30;
+  --z-autocomplete: 40;
+  --z-popover: 80;
+  --z-dialog: 90;
+  --z-toast: 100;
+}
+
+/* 暗色：手动选择 */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-canvas: #181715;
+  --bg-rail: #131210;
+  --bg-hover: #22211E;
+  --bg-active: #2B2925;
+  --bg-elevated: #23221F;
+  --bg-code: #12110F;
+  --border-hairline: #2C2A26;
+  --border-strong: #3E3B35;
+  --ink-1: #EFECE4;
+  --ink-2: #BAB5A9;
+  --ink-3: #8E897E;
+  --ink-4: #615D54;
+  --accent: #D97757;
+  --accent-hover: #E3896B;
+  --accent-fg: #1C1A17;
+  --accent-text: #E3896B;
+  --accent-soft: #35231D;
+  --accent-border: #613D30;
+  --success-fg: #74C69D;
+  --success-bg: #1E3229;
+  --warn-fg: #E3B371;
+  --warn-bg: #33281A;
+  --tag-bg: #252320;
+  --focus-ring: #BAB5A9;
+  --shadow-composer: 0 10px 30px -6px rgba(0, 0, 0, 0.5), 0 2px 6px rgba(0, 0, 0, 0.32);
+  --shadow-popover: 0 14px 36px -6px rgba(0, 0, 0, 0.62), 0 2px 8px rgba(0, 0, 0, 0.4);
+  --backdrop: rgba(0, 0, 0, 0.58);
+}
+
+/* 暗色：跟随系统（用户未手动选择亮色时） */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg-canvas: #181715;
+    --bg-rail: #131210;
+    --bg-hover: #22211E;
+    --bg-active: #2B2925;
+    --bg-elevated: #23221F;
+    --bg-code: #12110F;
+    --border-hairline: #2C2A26;
+    --border-strong: #3E3B35;
+    --ink-1: #EFECE4;
+    --ink-2: #BAB5A9;
+    --ink-3: #8E897E;
+    --ink-4: #615D54;
+    --accent: #D97757;
+    --accent-hover: #E3896B;
+    --accent-fg: #1C1A17;
+    --accent-text: #E3896B;
+    --accent-soft: #35231D;
+    --accent-border: #613D30;
+    --success-fg: #74C69D;
+    --success-bg: #1E3229;
+    --warn-fg: #E3B371;
+    --warn-bg: #33281A;
+    --tag-bg: #252320;
+    --focus-ring: #BAB5A9;
+    --shadow-composer: 0 10px 30px -6px rgba(0, 0, 0, 0.5), 0 2px 6px rgba(0, 0, 0, 0.32);
+    --shadow-popover: 0 14px 36px -6px rgba(0, 0, 0, 0.62), 0 2px 8px rgba(0, 0, 0, 0.4);
+    --backdrop: rgba(0, 0, 0, 0.58);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-fast: 0ms;
+    --dur-base: 0ms;
+  }
+}

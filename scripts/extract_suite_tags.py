@@ -33,7 +33,19 @@ from robot.parsing.model.blocks import TestCase
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_SUITE_DIR = os.path.normpath(os.path.join(REPO_ROOT, "..", "..", "Case", "test_suite"))
 DEFAULT_OUT_DIR = os.path.join(REPO_ROOT, "output")
-EXCLUDE_DIRS = {"config", "resource", "resources", "profile", "Test case design", "__pycache__"}
+EXCLUDE_DIRS = {
+    "config",
+    "resource",
+    "resources",
+    "profile",
+    "Test case design",
+    "__pycache__",
+    "AI_36_TP_Service",
+}
+EXCLUDE_ROOT_FILES = {
+    "001_debug.robot",
+    "002_test_pre_post.robot",
+}
 
 ROOT = DEFAULT_SUITE_DIR
 OUT_DIR = DEFAULT_OUT_DIR
@@ -126,6 +138,8 @@ def build_tree():
                 continue
             suites.append(build_suite(entry, full, root_tags))
         elif entry.lower().endswith(".robot") and entry.lower() != "__init__.robot":
+            if entry.lower() in EXCLUDE_ROOT_FILES:
+                continue
             root_files.append(build_file(entry, full, root_tags))
     return {"root_force_tags": root_tags, "suites": suites, "root_test_files": root_files}
 
