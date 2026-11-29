@@ -63,7 +63,9 @@
 │   ├── extract_suite_tags.py  # 用 robot.parsing 扫描 test_suite 导出 JSON/XLSX
 │   ├── verify_suite_tags.py   # 用 RF 运行时逐用例校验 effective_tags
 │   ├── build_suite_tag_tree.py# 生成 suite-tag-tree.html 与 data/suite-tags.*
+│   ├── dev_local.py           # 本地单进程同源开发服务（前端 + 隔离版 API）
 │   └── check_frontend.js      # 前端语法、DOM、样式变量与引擎回归自检脚本
+├── dev_local.bat              # Windows 本地一键启动入口（双击即可脱离 109 验证）
 ├── server/
 │   ├── api_server.py        # Flask 共享配置与文件保存 API
 │   ├── start_server.py      # 生产启动脚本
@@ -96,6 +98,15 @@ python scripts/build_suite_tag_tree.py    # 同步更新 suite-tag-tree.html 与
 ---
 
 ## 快速启动与测试 API 服务
+
+### 本地一键完整验证（Windows，脱离 109）
+
+直接双击根目录 [`dev_local.bat`](dev_local.bat)（或命令行执行 `.\dev_local.bat`）：
+
+- 在 `http://127.0.0.1:5000` 同时托管前端页面与完整 Flask API，页面切换自动命中同源接口，无需连接 `10.91.90.109`；
+- 本地测试数据与保存的 `.txt` 完全隔离在 `server/data/local_dev*`（已被 `.gitignore` 忽略），不会影响生产环境或共享盘。
+
+### 生产 / 独立启动 API 服务
 
 ```bash
 cd server
