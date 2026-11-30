@@ -7,6 +7,7 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import json
 import os
 import sys
 import requests
@@ -493,6 +494,69 @@ def run_tests(base_url):
     for bad_name in ["../evil.txt", "..\\evil.txt", "/etc/passwd", "a/b.txt", "no_ext"]:
         r = requests.post(f"{base_url}/saveFile", json={"fileName": bad_name, "content": "ftp_path: x"})
         results.append(check(f"Reject unsafe fileName {bad_name!r}", r.status_code == 400, f"HTTP {r.status_code}"))
+
+    # ==================== v1.3 耗时基准兜底接口测试 (D1–D3) ====================
+    dur_test_file = os.environ.get('TEST_DURATION_BASELINE_FILE', '').strip()
+    if dur_test_file:
+        if os.path.exists(dur_test_file):
+            os.remove(dur_test_file)
+        r_d1_get = requests.get(f"{base_url}/durationBaseline")
+        r_d1_st = requests.get(f"{base_url}/status").json()
+        results.append(check(
+            "D1 GET /durationBaseline 404 & /status durationBaselineExists=False when file missing",
+            r_d1_get.status_code == 404 and r_d1_st.get('durationBaselineExists') is False,
+            f"status={r_d1_get.status_code}, exists={r_d1_st.get('durationBaselineExists')}"
+        ))
+
+        sample_dur = {"schemaVersion": 1, "defaultJob": "at_1100N_236", "jobs": {"at_1100N_236": {"c": [0, 1000]}}}
+        os.makedirs(os.path.dirname(os.path.abspath(dur_test_file)), exist_ok=True)
+        with open(dur_test_file, 'w', encoding='utf-8') as fh:
+            json.dump(sample_dur, fh)
+
+        r_d2_get = requests.get(f"{base_url}/durationBaseline")
+        r_d2_body = r_d2_get.json() if r_d2_get.status_code == 200 else {}
+        r_d2_st = requests.get(f"{base_url}/status").json()
+        results.append(check(
+            "D2 GET /durationBaseline 200 & /status durationBaselineExists=True when file present",
+            r_d2_get.status_code == 200
+            and r_d2_body.get('success') is True
+            and (r_d2_body.get('data') or {}).get('defaultJob') == 'at_1100N_236'
+            and r_d2_st.get('durationBaselineExists') is True,
+            f"status={r_d2_get.status_code}, exists={r_d2_st.get('durationBaselineExists')}"
+        ))
+    else:
+        r_st = requests.get(f"{base_url}/status").json()
+        exists_flag = r_st.get('durationBaselineExists')
+        r_db = requests.get(f"{base_url}/durationBaseline")
+        if exists_flag:
+            results.append(check(
+                "D1/D2 GET /durationBaseline matches /status durationBaselineExists=True",
+                r_db.status_code == 200 and (r_db.json() or {}).get('success') is True,
+                f"HTTP {r_db.status_code}"
+            ))
+        else:
+            results.append(check(
+                "D1/D2 GET /durationBaseline matches /status durationBaselineExists=False",
+                r_db.status_code == 404,
+                f"HTTP {r_db.status_code}"
+            ))
+
+    r_d3_st = requests.get(f"{base_url}/suiteTags")
+    r_d3_cfg = requests.get(f"{base_url}/loadConfigs")
+    r_d3_snp = requests.get(f"{base_url}/loadSnippets")
+    r_d3_set = requests.get(f"{base_url}/loadSettings")
+    r_d3_bk = requests.post(f"{base_url}/backup")
+    bk_names = [os.path.basename(p) for p in (r_d3_bk.json().get('backupFiles') or [])] if r_d3_bk.status_code == 200 else []
+    results.append(check(
+        "D3 Existing endpoints & /backup unaffected by durationBaseline addition",
+        r_d3_st.status_code in (200, 404)
+        and r_d3_cfg.status_code == 200
+        and r_d3_snp.status_code == 200
+        and r_d3_set.status_code == 200
+        and r_d3_bk.status_code == 200
+        and not any(n.startswith('duration') for n in bk_names),
+        f"codes={r_d3_cfg.status_code}/{r_d3_snp.status_code}/{r_d3_set.status_code}/{r_d3_bk.status_code}"
+    ))
 
     passed = sum(results)
     total = len(results)

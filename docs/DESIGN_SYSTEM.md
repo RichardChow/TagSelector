@@ -2,8 +2,8 @@
 
 | 项 | 内容 |
 |---|---|
-| 文档版本 | v1.2（2026-11-27）；v1.1、v1.0 分别为 2026-11-27、2026-11-26 |
-| 状态 | **已确认**：用户已认可交互原型，本文是把原型落地到正式代码的唯一依据。**v1.1 增量见 [第 18 节](#18-v11-增量变更2026-11-27-确认)，v1.2 增量见 [第 19 节](#19-v12-增量变更2026-11-27-确认)；冲突时以编号更大的节为准** |
+| 文档版本 | v1.3（2026-11-30）；v1.2、v1.1、v1.0 分别为 2026-11-27、2026-11-27、2026-11-26 |
+| 状态 | **已确认**：用户已认可交互原型，本文是把原型落地到正式代码的唯一依据。**v1.1 增量见 [第 18 节](#18-v11-增量变更2026-11-27-确认)，v1.2 增量见 [第 19 节](#19-v12-增量变更2026-11-27-确认)，v1.3 增量见 [第 20 节](#20-v13-增量变更2026-11-30-确认)；冲突时以编号更大的节为准** |
 | 适用页面 | `tag-selector.html`、`txt-generator.html`、`suite-tag-tree.html` |
 | 设计参考原型 | [docs/design/composer-workbench-demo.html](design/composer-workbench-demo.html)（双击即可打开，数据读取 `data/suite-tags.js`） |
 | 相关文档 | [RF_TAG_RULES.md](RF_TAG_RULES.md)（Tag 分类与配置结构）、[DEPLOYMENT.md](DEPLOYMENT.md)（部署） |
@@ -32,6 +32,7 @@
 17. [附录](#17-附录)
 18. [v1.1 增量变更（2026-11-27 确认）](#18-v11-增量变更2026-11-27-确认)
 19. [v1.2 增量变更（2026-11-27 确认）](#19-v12-增量变更2026-11-27-确认)
+20. [v1.3 增量变更（2026-11-30 确认）](#20-v13-增量变更2026-11-30-确认)
 
 ---
 
@@ -2667,3 +2668,665 @@ A1–A15 不回退；A4、A5 按 19.7 更新；新增 A16（19.7）。
 4. **不得**在环境文件列表重新渲染时静默丢弃用户已选的文件。
 5. **不得**改变内置默认值（19.2.1 必须与 v1.1 的 4 个预设和 19 个文件逐字一致）。
 6. **不得**改动 `rf-engine.js`、`suite-tag-tree.html`、现有后端接口和 `DataAPIServlet.java`。
+
+
+---
+
+## 20. v1.3 增量变更（2026-11-30 确认）
+
+> 本节为「基于 `rf-insight` Atomic P 原子基准的运行时间预估与多环境基准切换」增量规范。**本节与前文（含第 18、19 节）冲突时以本节为准**。执行步骤见 20.7，验收见 20.8。
+>
+> 执行者仍须遵守第 0 节：本节没写到的，**先问用户，不要自创**。**本轮不创建 109 定时同步 Jenkins Job**（由另一条任务线负责），本轮交付完整的耗时采集脚本、数据协议、后端兜底接口、估算引擎与双页面展示能力，并为后续 Jenkins Job 预留标准化 CLI 接口。
+
+### 20.0 决策记录（用户已确认）
+
+基于 2026-11-30 办公网只读实测（`rf-insight` `10.91.90.27:18080/api/live/atom-baseline`，19 个 `test_suite` job 实测压缩 JSON 650.8 KB / gzip 231.9 KB，与最新 `test_suite` 树逐字对齐）：
+
+| # | 决定 |
+|---|---|
+| D-15 | **唯一主数据源**：采用 `rf-insight` 的 **`live.eta_atom_baseline`**（Atomic P 原子基准，`GET http://10.91.90.27:18080/api/live/atom-baseline?job_name=<job>`）。禁止使用 `public.tag_stats`、`live.tag_baseline` 或 `live.suite_baseline`。 |
+| D-16 | **离线静态单包架构**：采集脚本在构建期拉取并对齐生成独立静态包 `data/duration-baseline.json` + `data/duration-baseline.js`，与 `data/suite-tags.{json,js}` **解耦**（不改动 `suite-tags.json` 结构）。前端零 CORS 依赖、零额外请求，保持 `file://` 离线可用。 |
+| D-17 | **仅限 `test_suite` 框架的 Job**：只纳入 `suite_framework === "test_suite"` 的受控 job，严格排除 `sanity_v8`（`104`/`105`/`106` 系列）与 `legacy`（`ces`/`ptp1588` 系列），并自动剔除 0 匹配的退役 job（如 `data2_2300`）。 |
+| D-18 | **支持按测试床 Job 切换且零性能损耗**：前端通过 `Int32`/`Float64` 类型数组按确定性节点下标 O(1) 累加，严禁跨 job 混算平均。**默认参考基准暂定 `at_1100N_236`**（配置在 `config.js` 中，后续可单行修改），用户手动切换后由 `localStorage` 记住偏好。 |
+| D-19 | **Atomic P 互斥求和公式**：`总时长 = Σ(命中 Case) + Σ(命中路径上唯一祖先 Suite（含 Root）的 setup + teardown)`；`0ms` 为合法观测值（含 `skip_zero`），与缺失（`null`/`-1`）严格区分。 |
+| D-20 | **诚实口径与 4 条生产防误导护栏**：<br>① **0 用例覆盖严禁显示耗时**：`matchedCaseCount === 0` 时不得仅用 Root Setup 拼出虚假时长，必须提示「未运行过所选 N 条用例」并推荐最高覆盖率替代 job；<br>② **低覆盖警示**：覆盖率 `< 50%` 时标警告态、强制 `≥` 前缀并提示「仅为局部下界」及切换建议；<br>③ **Root Setup / 升级开关诚实显示**：无 Root 基准的 job（如 `233_setup`/`234_setup`/`249_setup`）明确标「不含 Root 初始化/升级耗时」；「含升级」开关仅对同时有 `default` 与 `ftp:false` Root 基准的 job 启用；<br>④ **特殊来源透明**：当命中用例含 `skip_zero` 或 `fail_fallback` 时在明细中如实展示计数（为 0 不展示）。 |
+| D-21 | **快照一致性护栏（`treeHash`）**：`duration-baseline` 携带 `snapshotRef.treeHash`（FNV-1a 32-bit），前端与当前 `suite-tags` 树比对不一致时显式进入 `stale` 态拒绝按错位下标估算。 |
+| D-22 | **空占位符零 404 策略**：仓库默认自带空占位文件 `data/duration-baseline.json` 与 `data/duration-baseline.js`（`empty: true`），在办公网生成真实基准前保证 HTTP 与 `file://` 均 **0 条 404 报错**，且 UI 优雅隐藏耗时区块；生成真实文件覆盖后无需改代码即自动亮起。 |
+
+### 20.1 改动文件
+
+| 文件 | 动作 |
+|---|---|
+| `scripts/fetch_duration_baseline.py` | **新增**：从 `27:18080/api/live/atom-baseline` 拉取 `test_suite` 家族 job、按 RF `TestSuite.from_file_system()` 对齐 `suite-tags.json` 下标、压缩输出 `data/duration-baseline.{json,js}`（20.2.3） |
+| `scripts/test_fetch_duration_baseline.py` | **新增**：离线单元测试 F1–F6（临时 RF 套件 + 本地 mock HTTP 服务 + 与 Node `treeHash` 一致性核对，20.8.4） |
+| `data/duration-baseline.json`、`data/duration-baseline.js` | **新增**：初始空占位符（20.2.2），办公网运行采集脚本后覆盖为真实基准 |
+| `config.js` | 新增 `durationDataUrl` 与 `duration` 配置块（`defaultJob: 'at_1100N_236'` 等，20.2.4）；已有字段不改 |
+| `rf-engine.js` | `buildModel()` 新增确定性下标与 `treeHash`（20.3.1）；新增 `computeTreeHash`、`compileDurationModel`、`estimateDuration`、`estimateForTxtFiles`、`formatDuration`（20.3.2–20.3.5）；不改变既有导出函数签名与返回值结构 |
+| `api-client.js` | **只新增** `loadDurationBaseline()`（20.2.6）；已有方法一行不改 |
+| `server/api_server.py` | **只新增** `DURATION_BASELINE_FILE`、`GET /jenkins/109/api/durationBaseline`、`/status` 增补 `durationBaselineExists`（20.2.5）；已有接口一行不改 |
+| `server/test_api_local.py` | 新增 D1–D3（20.8.3） |
+| `tag-selector.html`、`script.js`、`styles.css` | 新增 `#durationCard`、`#liveDurationHint`、预估耗时渲染与 job/升级切换逻辑（20.4） |
+| `txt-generator.html`、`config-generator.js`、`config-generator.css` | 新增 `#txtDurationBox`、按已选 `.txt` 逐环境预估耗时渲染与升级开关（20.5） |
+| `deploy/deploy-to-jenkins.sh`、`deploy/jenkins-deploy.yml` | 同步部署 `data/duration-baseline.{json,js}`；修正 `deploy-to-jenkins.sh` 默认 `JENKINS_HOME` 为 `/home/enm/jenkins`（20.6.2） |
+| `scripts/check_frontend.js` | 更新 A4、A14；新增 A17–A20（20.6.3） |
+| `README.md`、`docs/DEPLOYMENT.md` | 增补耗时基准采集脚本、`DURATION_BASELINE_FILE`、`/durationBaseline` 接口与部署文件清单 |
+| **不改** | `tokens.css`、`suite-tag-tree.html`、`ui-common.js`、`data/suite-tags.{json,js}`、`scripts/extract_suite_tags.py`、`scripts/verify_suite_tags.py`、`scripts/build_suite_tag_tree.py`、`server/DataAPIServlet.java` |
+
+### 20.2 数据协议、快照对齐与采集脚本
+
+#### 20.2.1 确定性下标与 `treeHash` 约定（Python 与 JS 逐字节一致）
+
+为避免目录/文件排序差异，**全部节点下标均以 `data/suite-tags.json` 的 DFS 先序遍历顺序为唯一权威**：
+
+1. **下标分配**：
+   - `suiteIdx = 0`：固定代表根节点 `source`（如 `test_suite`）。
+   - 按顺序递归遍历 `rawData.t`：
+     - 每遇到一个目录节点（`rawNode.length < 4`）或 `.robot` 文件节点（`rawNode.length >= 4`），分配递增的 `suiteIdx`（从 `1` 开始）。
+     - 若为文件节点，随后遍历其 `rawNode[2]` 中的每个用例，分配递增的 `caseIdx`（从 `0` 开始，严格等于 `model.allCases` 的数组下标）；每个用例记录 `ancestorSuiteIdxs = [0, ..., 当前文件 suiteIdx]`。
+     - 若为目录节点，先分配自身 `suiteIdx`，再按顺序递归其子节点 `rawNode[2]`。
+2. **`treeHash`（FNV-1a 32-bit UTF-8，8 位小写十六进制）**：
+   - 初始值 `h = 0x811c9dc5`，素数 `0x01000193`。
+   - 按上述完全相同的 DFS 顺序依次喂入 UTF-8 字节串：
+     - 根：`"R:" + (rawData.source || "test_suite") + "\n"`
+     - 每个目录/文件节点：`"S:" + nodeName + "\n"`
+     - 每个用例节点：`"C:" + caseName + "\n"`
+   - 每字节：`h = ((h ^ byte) * 0x01000193) >>> 0`（Python 为 `((h ^ b) * 0x01000193) & 0xFFFFFFFF`）。
+   - 输出 8 位零填充小写十六进制字符串（如 `"3f9a10c4"`）。
+   - **JS 实现不得依赖 Node 专有 API**（浏览器与 Node 均支持 `TextEncoder`，亦可配纯 JS UTF-8 编码兜底）。
+
+#### 20.2.2 `data/duration-baseline.{json,js}` 压缩协议与空占位符
+
+**真实基准格式（`schemaVersion: 1`）**：
+
+```jsonc
+{
+  "schemaVersion": 1,
+  "generated": "2026-11-30T04:12:00",
+  "sourceApi": "http://10.91.90.27:18080/api/live/atom-baseline",
+  "snapshotRef": {
+    "generated": "2026-11-24T15:31:17",
+    "source": "test_suite",
+    "suiteCount": 1267,             // 含 root(0) 在内的全部 suite/subsuite/file 总数
+    "caseCount": 8963,              // 全部 case 数（含 debug）
+    "runnableCount": 8058,          // 不含 debug 的可执行 case 数
+    "treeHash": "3f9a10c4"          // 见 20.2.1
+  },
+  "defaultJob": "at_1100N_236",
+  "txtJobMap": {                    // 小写 .txt 文件名 → 按 seq 排序的有效 test_suite job 列表
+    "2100.txt": ["data1_2100A_228", "data2_2100A_245", "data2_2100A_231"],
+    "2300.txt": ["data2_2300_167", "data2_2300_230", "data1_2300_232"],
+    "2400.txt": ["data2_2400A_227", "data2_2400A_221"],
+    "2507.txt": ["data2_2507A_222"],
+    "2714.txt": ["data1_2714A_241", "data2_2714A_229"],
+    "2120.txt": ["data1_2120_117"],
+    "vdp88.txt": ["data2_vdp_88"],
+    "233.txt": ["233_setup"],
+    "234.txt": ["234_setup"],
+    "249.txt": ["249_setup"],
+    "1100n.txt": ["at_1100N_236"],
+    "1022m.txt": ["at_1022M_237"]
+  },
+  "nonTestSuiteTxts": {             // 小写 .txt 文件名 → 框架标识（用于 txt 页精确区分非 test_suite）
+    "104.txt": "sanity_v8",
+    "105.txt": "sanity_v8",
+    "106.txt": "sanity_v8",
+    "104_25_4bmr.txt": "sanity_v8",
+    "1022l_105.txt": "sanity_v8",
+    "106_sec.txt": "sanity_v8",
+    "1022m_106.txt": "sanity_v8",
+    "105_patch.txt": "sanity_v8",
+    "106_patch.txt": "sanity_v8",
+    "ces.txt": "legacy",
+    "ces(10).txt": "legacy",
+    "ptp1588.txt": "legacy",
+    "ptp1588(10).txt": "legacy",
+    "ptp1588_2104.txt": "legacy"
+  },
+  "jobs": {
+    "at_1100N_236": {
+      "group": "AT CI_Night",
+      "testLevel": "ci_night",
+      "txt": "1100N.txt",
+      "seq": null,
+      "recomputedAt": "2026-11-30T03:42:10+08:00",
+      "stats": {
+        "matchedRunnable": 7400,
+        "totalRunnable": 8058,
+        "matchedSuites": 1100,
+        "totalSuites": 1267,
+        "failFallbackCount": 25,
+        "skipZeroCount": 9
+      },
+      "root": [1399000, null],      // [root_setup_default_ms | null, root_setup_ftp_false_ms | null]
+      "s": [                        // [suiteIdx, setup_ms | null, teardown_ms | null]（仅含非全空项）
+        [0, 1399000, 1200],
+        [1, 0, 0]
+      ],
+      "c": [0, 12450, 1, 8300],     // 扁平步长 2 数组：[caseIdx, ms, caseIdx, ms, ...]
+      "ff": [15, 42],               // source_kind === 'fail_fallback' 的 caseIdx（空时省略）
+      "sz": [108, 209]              // source_kind === 'skip_zero' 的 caseIdx（空时省略；c 中 ms=0）
+    }
+  }
+}
+```
+
+**`data/duration-baseline.js` 封装格式**（与 `data/suite-tags.js` 一致）：
+
+```js
+// Generated by scripts/fetch_duration_baseline.py — do not edit manually
+window.DURATION_BASELINE_DATA = <json-blob-with-escaped-lt>;
+```
+
+**仓库初始空占位符（D-22，逐字使用）**：
+- `data/duration-baseline.json`：`{"schemaVersion":1,"empty":true,"jobs":{}}`
+- `data/duration-baseline.js`：
+  ```js
+  // Placeholder generated for TagSelector v1.3 — run scripts/fetch_duration_baseline.py in office to populate
+  window.DURATION_BASELINE_DATA = {"schemaVersion":1,"empty":true,"jobs":{}};
+  ```
+
+#### 20.2.3 采集与对齐脚本（`scripts/fetch_duration_baseline.py`）
+
+仅依赖 Python 3 标准库 + `robotframework`（无新增 pip 包）。
+
+**CLI 接口**：
+
+```bash
+python scripts/fetch_duration_baseline.py \
+  --suite-dir <path/to/Case/test_suite> \
+  --suite-tags data/suite-tags.json \
+  --out-data-dir data \
+  [--api-base http://10.91.90.27:18080/api/live/atom-baseline] \
+  [--registry <path/to/registry_snapshot.json>] \
+  [--job-config <path/to/job_config.json>] \
+  [--default-job at_1100N_236] \
+  [--timeout 60] \
+  [--keep-on-error]
+```
+
+**实现要求（MUST）**：
+
+1. **绕过代理**：访问 `--api-base` 必须使用 `urllib.request.build_opener(urllib.request.ProxyHandler({}))`，避免办公网 `http_proxy` 拦截 `10.91.90.27`。
+2. **受控名单与 `.txt` 映射**：
+   - 若传入 `--registry`（`registry_snapshot.json`），读取 `jobs` 并只保留 `suite_framework == "test_suite"`；若同时或单独传入 `--job-config`（`job_config.json`），提取各 job 的 `txt`、`seq`、`test_level`，并生成 `txtJobMap`（同 `.txt` 按 `(seq is None, seq or 999, job_name)` 排序）与 `nonTestSuiteTxts`（含 `CES(10).txt`/`PTP1588(10).txt` 变体兜底）。
+   - 脚本内置一份 33-job 元数据常量（与 `rf-insight/config/job_config.json` & `scripts/registry_snapshot.json` 2026-11-30 版一致）作为未传参数时的默认值，方便独立运行。
+3. **无排序漂移的精确路径映射**：
+   - 调用 `TestSuite.from_file_system(suite_dir)`（重定向 stdout/stderr 抑制无关告警），遍历得到字典 `rel_path -> rf_suite_path`（其中 `rel_path = os.path.relpath(str(s.source), suite_dir).replace("\\", "/")`，根为 `"."`，`rf_suite_path` 为 `\x1f` 拼接的 `suite.name` 链）。
+   - 按 20.2.1 顺序遍历 `--suite-tags`（`suite-tags.json`），由目录/文件名拼出 `rel_path` 查表取得对应 `rf_suite_path`，同时分配 `suiteIdx` / `caseIdx` 并计算 `treeHash`。若 `suite-tags.json` 与 `suite_dir` 存在局部文件增减导致个别 `rel_path` 查不到，打印警告并跳过该节点，不得崩溃。
+   - 同一文件内重名 case（如 `60_LAG/090_LAG/9934.Verify_PP_ports_2714-7.2T_dh400_16mr.robot` 中 1 组重名）：将匹配到的 `ms` 与来源标记同时写入该组所有 `caseIdx`。
+4. **原子提取规则（与 `rf-insight` 一致）**：
+   - `atom_kind == 'case'`：优先取 `condition_key == 'default'`；`baseline_ms` 允许 `0`（仅过滤 `None` 或 `< 0`）；按 `source_kind` 记录 `ff` / `sz`。
+   - `atom_kind == 'suite_setup'` / `'suite_teardown'`：非 root 取 `condition_key == 'default'`；root（`suite_path` 不含 `\x1f`）额外区分 `default` 与 `ftp:false` 写入 `root: [def_ms, ftp_false_ms]`。
+   - `recomputedAt`：取该 job 返回行中最大的 `recomputed_at` 字符串。
+5. **过滤 0 匹配 job**：若某 job 的 `matchedRunnable == 0`（如退役的 `data2_2300`），打印 `[skip] <job>: matchedRunnable=0` 且不写入 `jobs` 与 `txtJobMap`。
+6. **原子写盘与 `--keep-on-error`**：
+   - 必须先写临时文件再 `os.replace()` 覆盖目标 `duration-baseline.json` 与 `duration-baseline.js`（`<` 转义为 `\u003c`）。
+   - 若所有 `test_suite` job 请求均失败或有效 job 数为 0：
+     - 未传 `--keep-on-error`：退出码 `1`，不覆写旧文件；
+     - 传入 `--keep-on-error`：保留现有 `duration-baseline.{json,js}` 不动，打印明确 `WARN` 摘要并以退出码 `2` 退出（供未来 Jenkins Job 标 `UNSTABLE` 而不阻断 `suite-tags` 发布）。
+   - 单个 job 请求失败而其他 job 成功时，记录 `WARN` 并继续产出剩余 job。
+7. **控制台汇总输出**：打印每个 job 的 `matchedRunnable/totalRunnable`、总耗时与输出文件字节数。
+
+#### 20.2.4 `config.js` 扩展
+
+在 `APP_CONFIG` 中紧接 `suiteDataUrl` 后新增：
+
+```js
+durationDataUrl: 'data/duration-baseline.json',
+duration: {
+    defaultJob: 'at_1100N_236',
+    lowCoverageThreshold: 0.5
+},
+```
+
+#### 20.2.5 后端兜底接口（`server/api_server.py`）
+
+与 `/suiteTags` 完全对称，**只新增、不改现有任何接口**：
+
+- 常量：
+  ```python
+  DURATION_BASELINE_FILE = os.environ.get(
+      'DURATION_BASELINE_FILE',
+      os.path.join(REPO_ROOT, 'data', 'duration-baseline.json')
+  )
+  ```
+- 接口：`GET /jenkins/109/api/durationBaseline`
+  - 文件存在且合法 JSON：`200 { "success": true, "data": <json> }`
+  - 文件不存在：`404 { "error": "未找到耗时基准文件", "path": DURATION_BASELINE_FILE }`
+  - 异常：`500 { "error": "..." }`
+- `GET /jenkins/109/api/status`：增加 `'durationBaselineExists': os.path.exists(DURATION_BASELINE_FILE)`（只增字段，不删改既有字段）。
+- `/backup` **不**需要备份 `DURATION_BASELINE_FILE`（属只读生成快照，同 `SUITE_TAGS_FILE`）。
+
+#### 20.2.6 前端加载接口（`api-client.js`，只新增）
+
+- `constructor` 中读取 `this.durationDataUrl = cfg.durationDataUrl || 'data/duration-baseline.json';`。
+- 新增方法：
+
+```js
+async loadDurationBaseline()
+  // 三级静默降级（绝不抛异常阻断页面初始化）：
+  // 1) HTTP/HTTPS 且有 durationDataUrl：GET `${this.durationDataUrl}?t=${Date.now()}`
+  //    若返回 schemaVersion === 1 对象（含 empty: true 占位符）→ { data, source: 'static-json' }
+  // 2) HTTP/HTTPS：GET `${this.baseUrl}/durationBaseline`
+  //    若 res.data 合法 → { data: res.data, source: 'api' }
+  // 3) 离线 / file:// 或上述均失败：若 window.DURATION_BASELINE_DATA 合法
+  //    → { data: window.DURATION_BASELINE_DATA, source: 'inline-bundle' }
+  // 4) 均不可用 → { data: null, source: 'none' }
+```
+
+- 特别约定：若第 1 步拉到的静态文件是 `empty: true` 空占位符，而第 2 步后端 API 返回了**非空**的真实基准（`!res.data.empty && Object.keys(res.data.jobs || {}).length > 0`），**允许第 2 步覆盖空占位符**（便于 109 通过环境变量 `DURATION_BASELINE_FILE` 单独挂载实时文件）。第 2 步失败时仍返回第 1 步的空占位符，不报错。
+
+---
+
+### 20.3 核心估算引擎（`rf-engine.js`）
+
+所有新增逻辑均为纯函数（浏览器 + Node 共用，不碰 DOM、不碰 `localStorage`）。
+
+#### 20.3.1 `buildModel(rawData, customTaxonomy)` 增量字段
+
+不修改任何已有字段名、语义与统计值（确保 A8 / A9 零回退），仅增量挂出：
+
+- `model.treeHash`：按 20.2.1 算出的 8 位小写十六进制 FNV-1a 哈希。
+- `model.suiteCount`：含 root(`0`) 在内的全部 suite/subsuite/file 节点总数。
+- 每个目录/文件节点增加 `node.suiteIdx`（从 `1` 开始的连续整数；root 为 `0`）。
+- 每个 case 节点增加：
+  - `caseNode.caseIdx`（从 `0` 开始的连续整数，等于其在 `model.allCases` 的下标）；
+  - `caseNode.ancestorSuiteIdxs`（整数数组 `[0, ..., fileNode.suiteIdx]`，从 root 到所在 `.robot` 文件的完整 `suiteIdx` 链）。
+
+同时导出 `computeTreeHash(rawData)` 供单测与脚本对账直接调用。
+
+#### 20.3.2 `compileDurationModel(rawDuration, suiteModel)`
+
+```js
+RFEngine.compileDurationModel(rawDuration, suiteModel)
+// 返回值：
+// - rawDuration 为空 / 非对象 / schemaVersion !== 1 / rawDuration.empty === true / 无有效 job
+//   → 返回 null（前端视同“暂无耗时基准数据”，优雅隐藏 UI）
+// - 否则返回 durationModel：
+//   {
+//     generated, sourceApi, snapshotRef,
+//     staleMismatch: Boolean(suiteModel && snapshotRef && snapshotRef.treeHash && snapshotRef.treeHash !== suiteModel.treeHash),
+//     defaultJob,
+//     jobList: [ { name, group, testLevel, txt, seq, recomputedAt, stats, hasRootDefault, hasRootFtpFalse, canToggleUpgrade } ],
+//     jobsByName: Map<jobName, meta>,
+//     txtJobMap: { [lowerTxt]: string[] },       // 自动过滤掉不在 jobsByName 里的 job
+//     nonTestSuiteTxts: { [lowerTxt]: string },
+//     getCompiledJob(jobName)                     // 懒编译并缓存为 typed array（Float64Array + Uint8Array）
+//   }
+```
+
+- `getCompiledJob(jobName)` 内部缓存结构（按需首次访问时构建一次，耗时 < 1 ms）：
+  - `caseMs = new Float64Array(caseCount).fill(-1)`（`-1` = 无基准，`>= 0` = 合法毫秒数，含 `0`）
+  - `caseFlags = new Uint8Array(caseCount)`（`0` = pass/normal，`1` = `fail_fallback`，`2` = `skip_zero`）
+  - `suiteSetupMs = new Float64Array(suiteCount).fill(-1)`
+  - `suiteTdMs = new Float64Array(suiteCount).fill(-1)`
+  - `rootDefaultMs`: `number | null`；`rootFtpFalseMs`: `number | null`
+- **边界防护**：填充 typed array 时忽略越界下标或负值毫秒，确保单个脏记录不会导致 `NaN` 或抛错。
+- `jobList` 排序：按组序 `AT`（`AT CI_Night`、`AT Regression`）→ `Data1` → `Data2` → 其他；同组内按 `matchedRunnable` 降序、再按 `name` 升序。
+
+#### 20.3.3 `estimateDuration(evalResult, durationModel, opts)`
+
+```js
+RFEngine.estimateDuration(evalResult, durationModel, {
+    jobName,                  // 可选；未传或不存在时回落 defaultJob → jobList[0]
+    includeUpgrade = true,    // 默认 true（含版本升级 / default）
+    lowCoverageThreshold = 0.5
+})
+```
+
+**返回契约**：
+
+| `status` | 触发条件 | 关键字段 |
+|---|---|---|
+| `'unavailable'` | `!durationModel` 或 `durationModel.jobList.length === 0` | `{ status: 'unavailable' }` |
+| `'stale'` | `durationModel.staleMismatch === true` | `{ status: 'stale', baselineSnapshotGenerated, currentSnapshotGenerated }` |
+| `'empty'` | `!evalResult \|\| evalResult.matchedCount === 0` | `{ status: 'empty', jobName, jobMeta, totalCases: 0 }` |
+| `'no_coverage'` | `matchedCaseCount === 0`（**D-20 坑 1 护栏**） | `{ status: 'no_coverage', jobName, jobMeta, totalCases, matchedCaseCount: 0, missingCaseCount: totalCases, coveragePct: 0, totalMs: null, suggestedJob }` |
+| `'low_coverage'` | `0 < coveragePct < lowCoverageThreshold`（默认 `< 0.5`） | 完整耗时拆分 + `isLowerBound: true` + `suggestedJob`（若存在覆盖率 ≥ 0.5 或比当前高 ≥ 0.25 的更优 job） |
+| `'partial'` | `coveragePct >= lowCoverageThreshold` 且（`missingCaseCount > 0 \|\| !hasRootSetup`） | 完整耗时拆分 + `isLowerBound: true` |
+| `'complete'` | `coveragePct === 1 && hasRootSetup` | 完整耗时拆分 + `isLowerBound: false` |
+
+**完整耗时拆分字段**（`low_coverage` / `partial` / `complete` 均返回）：
+
+- `jobName`、`jobMeta`（含 `group`、`recomputedAt`、`canToggleUpgrade`、`hasRootDefault`、`hasRootFtpFalse`）
+- `totalCases`、`matchedCaseCount`、`missingCaseCount`、`coveragePct`（`0..1`）
+- `usedSuiteCount`、`matchedSuiteCount`
+- `caseMs`、`rootSetupMs`（`number | null`）、`rootTdMs`（`number`）、`nonRootOverheadMs`（`number`）、`overheadMs`（`(rootSetupMs || 0) + rootTdMs + nonRootOverheadMs`）、`totalMs`（`caseMs + overheadMs`）
+- `hasRootSetup`（`Boolean`）、`effectiveIncludeUpgrade`（实际生效的升级状态：`true` / `false` / `null`）
+- `skipZeroCount`、`failFallbackCount`、`isLowerBound`
+- `suggestedJob`（`null` 或 `{ jobName, matchedCaseCount, totalCases, coveragePct, hasRootSetup }`）
+
+**`suggestedJob` 选举规则**（仅在 `no_coverage` 或 `low_coverage` 时扫描所有有效 job）：
+- 对每个其他 job 仅统计其对 `evalResult.matchedCases` 的 `matchedCaseCount`（一次极快遍历，18 个 job 总耗时 < 1 ms）；
+- 排序优先级：`matchedCaseCount` 降序 → `hasRootDefault` 为真优先 → `skipZero` 较少优先 → 等于 `defaultJob` 优先 → `jobName` 字典序；
+- 在 `no_coverage` 下只要最优 `matchedCaseCount > 0` 即返回；在 `low_coverage` 下仅当最优 `coveragePct >= Math.max(lowCoverageThreshold, curCoveragePct + 0.25)` 时返回。
+
+#### 20.3.4 `estimateForTxtFiles(evalResult, durationModel, fileNames, opts)`
+
+供 `txt-generator.html` 使用，对每个 `fileName` 返回一条结构化结果：
+
+```js
+// 返回数组，顺序与 fileNames 一致，每项为：
+// 1) test_suite 映射命中：
+//    { fileName, kind: 'test_suite', jobName, estimate, alternatives: [{ jobName, estimate }] }
+//    选主展示 job 规则：从 txtJobMap[lower] 全部有效 job 中，选 matchedCaseCount 最高者；
+//    平局时按 txtJobMap 原序（即 job_config.json 的 seq 顺序）取前者。
+// 2) 非 test_suite 框架（命中 nonTestSuiteTxts）：
+//    { fileName, kind: 'non_test_suite', framework: 'sanity_v8' | 'legacy', label: 'Sanity_V8' | 'legacy' }
+// 3) 未映射（如自定义 108.txt）：
+//    { fileName, kind: 'unmapped' }
+```
+
+#### 20.3.5 `formatDuration(ms)`
+
+| 输入 `ms` | 输出 | 示例 |
+|---|---|---|
+| `ms == null \|\| Number.isNaN(ms) \|\| ms < 0` | `'—'` | `'—'` |
+| `ms === 0` | `'0s'` | `'0s'` |
+| `0 < ms < 1000` | `'< 1s'` | `'< 1s'` |
+| `totalSec = Math.round(ms / 1000)`：`< 60` | `'{s}s'` | `'42s'` |
+| `60 <= totalSec < 3600` | `s === 0 ? '{m}m' : '{m}m {s}s'` | `'23m 19s'`、`'16m'` |
+| `totalSec >= 3600`（`totalMin = Math.round(totalSec / 60)`） | `m === 0 ? '{h}h' : '{h}h {m}m'` | `'5h 39m'`、`'2h'` |
+
+---
+
+### 20.4 选择器页展示与交互（`tag-selector.html` / `script.js` / `styles.css`）
+
+#### 20.4.1 DOM 结构（`tag-selector.html`）
+
+1. **底部编辑框右侧轻量时长提示**（插在 `.composer-status` 内 `#btnClearComposer` 与 `#liveHitPill` 之间；**不改** `#liveHitPill` 与 `#liveHitNumber` 原有结构）：
+
+```html
+<button id="liveDurationHint" class="live-duration-hint mono tabular" type="button" hidden
+        title="点击查看右侧预估耗时明细"></button>
+```
+
+2. **右栏产出区预估耗时卡片**（插在 `#outputStats` 与 `.output-cta-row` 之间）：
+
+```html
+<div id="durationCard" class="duration-card" hidden>
+  <div class="duration-main-row">
+    <div class="duration-value-wrap">
+      <span id="durationValue" class="duration-value mono tabular">—</span>
+      <span id="durationCoverage" class="duration-cov"></span>
+    </div>
+    <button id="btnDurationDetail" class="btn-micro" type="button" aria-expanded="false">明细 ▾</button>
+  </div>
+  <div class="duration-controls-row">
+    <select id="durationJobSelect" class="duration-job-select" aria-label="参考测试床基准"></select>
+    <label id="durationUpgradeWrap" class="duration-upgrade-toggle">
+      <input id="durationIncludeUpgrade" type="checkbox" checked>
+      <span>含升级</span>
+    </label>
+  </div>
+  <div id="durationNotice" class="duration-notice" hidden></div>
+  <div id="durationBreakdown" class="duration-breakdown" hidden></div>
+</div>
+```
+
+3. **脚本引入**（在 `tag-selector.html` 底部紧接 `data/suite-tags.js` 之后）：
+
+```html
+<script src="data/duration-baseline.js"></script>
+```
+
+#### 20.4.2 各状态展示与交互规则（`script.js`）
+
+- **加载时机**：初始化时与 `loadSuiteTags()` 并行或在其后调用 `api.loadDurationBaseline()`，用 `RFEngine.compileDurationModel(data, this.model)` 编译。若结果为 `null`（空占位符或无数据），`#durationCard` 与 `#liveDurationHint` 均保持 `hidden`，页面与 v1.2 外观完全一致。
+- **Job 选择优先级与记忆**：
+  1. 读 `localStorage['ts.duration.job']`，若存在于 `durationModel.jobsByName` 则采用；
+  2. 否则采用 `APP_CONFIG.duration.defaultJob`（`'at_1100N_236'`，若存在）；
+  3. 否则采用 `durationModel.defaultJob` → `durationModel.jobList[0].name`。
+  4. 用户切换 `#durationJobSelect` 时写回 `localStorage['ts.duration.job']`，并**立即纯内存重算**更新 `#durationCard` 与 `#liveDurationHint`（无需重新执行 `evaluateRules`）。
+- **下拉选项格式**：按 `job.group` 分 `<optgroup>`（顺序：`AT CI_Night`、`AT Regression`、`Data1`、`Data2`、其他）；每项文字 `{jobName} · {matchedRunnable.toLocaleString()} 基准`（例：`at_1100N_236 · 7,400 基准`）。
+- **「含升级」开关（`#durationIncludeUpgrade`）**：
+  - 初始读 `localStorage['ts.duration.includeUpgrade']`（`'false'` 为假，其余默认为真）；用户切换时写回并立即重算。
+  - 按当前选中 job 的 Root 能力动态控制状态（D-20 坑 2）：
+    - `canToggleUpgrade === true`：可点击，`checked = state.includeUpgrade`，`title = "切换 Root 初始化是否包含版本升级（ftp_version=true / false）"`；
+    - `hasRootDefault && !hasRootFtpFalse`：禁用、`checked = true`，`title = "该基准仅有含升级（default）的 Root 初始化记录"`；
+    - `!hasRootDefault && !hasRootFtpFalse`：禁用、`checked = false`，`title = "该基准暂无 Root 初始化/升级耗时记录"`。
+- **7 种状态文案与显示**：
+
+| `estimate.status` | `#durationCard` | `#durationValue` | `#durationCoverage` | `#durationNotice` | `#liveDurationHint` |
+|---|---|---|---|---|---|
+| `unavailable` | `hidden` | — | — | — | `hidden` |
+| `stale` | 显示（隐藏控制行和明细按钮） | `基准待同步` | `hidden` | `--warn-fg`：「耗时基准与当前用例树快照不一致，待重新采集刷新」 | `hidden` |
+| `empty` | `hidden`（0 命中时不占空间） | — | — | — | `hidden` |
+| `no_coverage` | 显示（隐藏明细按钮） | `暂无基准`（`--warn-fg`） | `0/{total}` | `--warn-fg`：「当前基准未运行过所选 {total} 条用例」+（有 `suggestedJob` 时附行内按钮 `切换至 {job}（覆盖 {pct}%）`） | `hidden` |
+| `low_coverage` | 显示 | `≥ {formatDuration(totalMs)}`（`--warn-fg`） | `{matched}/{total} · {pct}%` | `--warn-fg`：「仅覆盖 {pct}%，当前仅为局部下界」+（有 `suggestedJob` 时附行内按钮 `切至 {job}（{pct}%）`） | `≥ {formatDuration}` |
+| `partial` | 显示 | `≥ {formatDuration(totalMs)}` | `{matched}/{total} · {pct}%` | 无 Root 时示次要说明「不含 Root 初始化/升级耗时」；`skipZeroCount / matchedCaseCount >= 0.2` 时追加「含 {SZ} 条历史 SKIP(0s)」 | `≥ {formatDuration}` |
+| `complete` | 显示 | `约 {formatDuration(totalMs)}` | `100% 覆盖` | 同上（仅当 `skipZeroCount / matchedCaseCount >= 0.2` 时提醒） | `约 {formatDuration}` |
+
+- **`#btnDurationDetail` 与 `#durationBreakdown`**：默认收起；点击切换 `hidden` 与 `aria-expanded`，文案在 `明细 ▾` / `收起 ▴` 之间切换。展开后以紧凑键值行（全用 `document.createElement`，零 `innerHTML`）展示：
+  - `用例耗时`：`{formatDuration(caseMs)}`（`{matchedCaseCount} / {totalCases}` 条）
+  - `Root 初始化`：`{hasRootSetup ? formatDuration(rootSetupMs) + (effectiveIncludeUpgrade ? ' · 含升级' : ' · 不含升级') : '无基准'}`
+  - `套件 Setup / Teardown`：`{formatDuration(nonRootOverheadMs + rootTdMs)}`（`{matchedSuiteCount} / {usedSuiteCount}` 层）
+  - 仅非 0 时展示：`历史 SKIP (0s)` `{skipZeroCount} 条`、`FAIL 参考` `{failFallbackCount} 条`、`无历史基准` `{missingCaseCount} 条`
+  - 底部一行 12px `--ink-3`：`基准刷新 {MM-DD HH:mm} · 按当前规则估算（未叠加测试床 YAML 固有排除）`
+- **点击 `#liveDurationHint`**：若右栏收起则展开右栏（复用 `#liveHitPill` 同款展开逻辑）。
+- **样式规范（`styles.css`）**：
+  - `.duration-card`：底色 `--bg-rail`、边框 `1px solid var(--border-hairline)`、圆角 `var(--r-md)`、内边距 `10px 12px`、上下间距 `8px`。
+  - 所有颜色必须引用 `tokens.css` 变量（**不得出现裸十六进制颜色**，保持 A10 通过）。
+
+---
+
+### 20.5 txt 页逐环境预估展示（`txt-generator.html` / `config-generator.js` / `config-generator.css`）
+
+#### 20.5.1 DOM 结构（`txt-generator.html`）
+
+1. **右栏预览区逐环境预估耗时卡片**（插在 `#yamlStatsLine` 与 `.output-cta-row` 之间）：
+
+```html
+<div id="txtDurationBox" class="txt-duration-box" hidden>
+  <div class="txt-duration-head">
+    <span class="txt-duration-title">按环境预估耗时</span>
+    <label class="duration-upgrade-toggle">
+      <input id="txtDurationIncludeUpgrade" type="checkbox" checked>
+      <span>含升级</span>
+    </label>
+  </div>
+  <div id="txtDurationList" class="txt-duration-list"></div>
+  <div id="txtDurationFoot" class="txt-duration-foot"></div>
+</div>
+```
+
+2. **脚本引入**（在 `txt-generator.html` 底部紧接 `data/suite-tags.js` 之后）：
+
+```html
+<script src="data/duration-baseline.js"></script>
+```
+
+#### 20.5.2 渲染与联动规则（`config-generator.js`）
+
+- **加载时机**：在 `_loadSnapshotOptional()` 加载并构建 `this.model` 后，调用 `api.loadDurationBaseline()` 并通过 `RFEngine.compileDurationModel(data, this.model)` 保存为 `this.durationModel`，随后触发一次 `_renderTxtDurationBox()`。
+- **隐藏条件**：以下任一成立时 `#txtDurationBox.hidden = true`：
+  - `!this.model || !this.durationModel`（空占位符或无快照）；
+  - `this.selectedFiles.length === 0`；
+  - 合并后的 `args` 为空（`merged.all.length === 0`，此时无过滤规则，不误算全树耗时）。
+- **`stale` 态**：若 `this.durationModel.staleMismatch` 为真，显示 `#txtDurationBox`，`#txtDurationList` 清空，`#txtDurationFoot` 以 `--warn-fg` 展示「耗时基准与当前用例树快照不一致，待重新采集刷新」。
+- **正常渲染**：
+  1. 用 `RFEngine.normalizeConfig({ args: merged.all }).rules` 转成规则对象，调用 `RFEngine.evaluateRules(this.model, rules)` 得 `evalRes`；
+  2. 若 `evalRes.matchedCount === 0`：`#txtDurationList` 清空，`#txtDurationFoot` 显示「当前合并参数命中 0 条可执行用例」；
+  3. 否则调用 `RFEngine.estimateForTxtFiles(evalRes, this.durationModel, this.selectedFiles, { includeUpgrade })`，逐行渲染：
+     - `kind === 'test_suite'`：
+       - 左：`fileName`（等宽）+ 副标 `jobName`（若有备选机且超过 1 台，追加 `+{n}`，`title` 逐行列出全部备选 job 及其估算结果）；
+       - 右：按 `estimate.status` 展示 `约/≥ {formatDuration(totalMs)}` + `{pct}%`（`no_coverage` 显 `暂无基准` 并 `--warn-fg`；`low_coverage` 显 `≥ {formatDuration} · {pct}%` 并 `--warn-fg`；无 Root 基准时在 `title` 注明「不含 Root 初始化/升级耗时」）；
+     - `kind === 'non_test_suite'`：左 `fileName`，右 `--ink-3` 静音文字 `非 test_suite（{label}）`（如 `非 test_suite（Sanity_V8）`、`非 test_suite（legacy）`）；
+     - `kind === 'unmapped'`：左 `fileName`，右 `--ink-3` 静音文字 `未映射测试床`。
+  4. `#txtDurationFoot` 展示 `命中 {evalRes.matchedCount.toLocaleString()} 用例 · 未叠加测试床 YAML 固有排除`。
+- **联动触发点**：勾选/取消配置、草稿变更、增删临时参数、勾选/取消环境文件、添加/移除自定义文件、清空文件、保存环境文件列表、切换 `#txtDurationIncludeUpgrade`（与选择器页共享 `localStorage['ts.duration.includeUpgrade']`）时均自动刷新 `#txtDurationBox`。
+
+---
+
+### 20.6 存储键、部署清单与 `check_frontend.js`
+
+#### 20.6.1 新增 `localStorage` 键
+
+| 键 | 值 | 说明 |
+|---|---|---|
+| `ts.duration.job` | 字符串（如 `'at_1100N_236'`） | 选择器页用户偏好的参考测试床 job |
+| `ts.duration.includeUpgrade` | `'true'` \| `'false'` | 两页共享的「含升级」开关状态（默认 `'true'`） |
+
+#### 20.6.2 部署脚本更新
+
+- `deploy/deploy-to-jenkins.sh`：
+  - 将 `JENKINS_HOME` 默认值由 `/var/lib/jenkins` 修正为 `/home/enm/jenkins`（与 109 实际路径一致）；
+  - 将 `data/duration-baseline.json` 与 `data/duration-baseline.js` 加入 `required_files`（仓库已自带空占位符，部署零失败，办公网覆盖真实文件后无缝生效）。
+- `deploy/jenkins-deploy.yml`：同步将 `data/duration-baseline.json` 与 `data/duration-baseline.js` 加入必需文件校验与复制命令。
+
+#### 20.6.3 `scripts/check_frontend.js` 扩展
+
+- **A4（更新）**：
+  - `tag-selector.html` 新增必需 ID：`liveDurationHint`、`durationCard`、`durationValue`、`durationCoverage`、`btnDurationDetail`、`durationJobSelect`、`durationUpgradeWrap`、`durationIncludeUpgrade`、`durationNotice`、`durationBreakdown`；
+  - `txt-generator.html` 新增必需 ID：`txtDurationBox`、`txtDurationIncludeUpgrade`、`txtDurationList`、`txtDurationFoot`。
+- **A14（更新）**：`python -m py_compile` 范围扩至 `server/api_server.py`、`server/test_api_local.py`、`scripts/fetch_duration_baseline.py`、`scripts/test_fetch_duration_baseline.py`。
+- **A17（新增）**：验证 `RFEngine.buildModel(rawSnapshot)` 的确定性下标与 `treeHash`：
+  - `model.suiteCount === 1 + 19 + 142 + 1105`（`1267`）；`model.allCases.length === 8963`；每个 case 的 `caseIdx === i` 且 `ancestorSuiteIdxs[0] === 0`；
+  - `model.treeHash` 为 8 位小写十六进制，且与 `RFEngine.computeTreeHash(rawSnapshot)` 完全相等；
+  - 用系统 `python` 调用 `scripts/fetch_duration_baseline.py` 内的 `compute_tree_hash` 对 `data/suite-tags.json` 计算哈希，断言 **Python 与 JS 的 `treeHash` 逐字符相等**。
+- **A18（新增）**：`RFEngine.compileDurationModel`、`estimateDuration` 与 `formatDuration` 全边界单测（构造基于真实 `model.treeHash` 的内存 fixture）：
+  - Atomic P 守恒求和（case + root setup/teardown + non-root setup/teardown，不双算共享祖先 suite）；
+  - `0ms` 与 `skip_zero` 计为已覆盖（不进 missing）；`fail_fallback` 计入耗时与 `failFallbackCount`；
+  - `matchedCaseCount === 0` 返回 `status: 'no_coverage'`、`totalMs: null`、且 `suggestedJob` 指向有覆盖 job（**验证不返回虚假 Root Setup 时长**）；
+  - `0 < coveragePct < 0.5` 返回 `status: 'low_coverage'`、`isLowerBound: true` 与 `suggestedJob`；
+  - `includeUpgrade: false` 在同时有 `default`/`ftp:false` 的 job 上切换到 `ftp:false`，在无 `ftp:false` 时安全回退；
+  - `root: [null, null]` 时 `hasRootSetup === false`、`isLowerBound === true`；
+  - `treeHash` 不一致时返回 `status: 'stale'`；
+  - `formatDuration` 覆盖 `null`、`0`、`500`、`42000`、`1399000`、`3599600`、`20318000`、`7200000`。
+- **A19（新增）**：`RFEngine.estimateForTxtFiles` 单测：
+  - 多机映射（如 `2100.txt` → `[data1_2100A_228, data2_2100A_245]`）自动选出高覆盖测试床并在 `alternatives` 保留全部；
+  - `105.txt`/`106.txt` 返回 `kind: 'non_test_suite', framework: 'sanity_v8'`；`CES.txt`/`PTP1588.txt` 返回 `kind: 'non_test_suite', framework: 'legacy'`；自定义 `108.txt` 返回 `kind: 'unmapped'`。
+- **A20（新增）**：
+  - 验证仓库内 `data/duration-baseline.json` 与 `data/duration-baseline.js` 可正常解析，空占位符经 `compileDurationModel` 返回 `null`；
+  - 调用系统 `python -m unittest discover -s scripts -p "test_fetch_duration_baseline.py"` 全部通过（F1–F6）。
+
+---
+
+### 20.7 执行步骤（接在 19.8 第 21 步之后）
+
+**每一步完成后先跑该步检查，通过后再进入下一步。**
+
+#### 第 22 步：准备
+
+1. 通读第 20 节；运行 `git -C "b:\company_workspace\TagSelector\TagSelector" status --short` 确认工作区状态。
+2. 确认两个 Python 环境各自就绪（**不要混用**）：
+   - 系统 `python`（含 `robotframework`，供 `scripts/fetch_duration_baseline.py` 与 `test_fetch_duration_baseline.py`）：`python -c "import robot; print(robot.__version__)"`；
+   - 后端虚拟环境 `server\venv\Scripts\python.exe`（含 `flask` / `flask_cors` / `requests`，供后端测试）：`& "b:\company_workspace\TagSelector\TagSelector\server\venv\Scripts\python.exe" -c "import flask, flask_cors, requests"`。
+
+#### 第 23 步：空占位符、采集脚本与离线单测
+
+1. 新增空占位符 `data/duration-baseline.json` 与 `data/duration-baseline.js`（20.2.2）。
+2. 新增 `scripts/fetch_duration_baseline.py`（20.2.3）与 `scripts/test_fetch_duration_baseline.py`（20.8.4 F1–F6）。
+
+**检查**：`python -m py_compile scripts/fetch_duration_baseline.py scripts/test_fetch_duration_baseline.py` 通过；`python -m unittest discover -s scripts -p "test_fetch_duration_baseline.py" -v` 全部通过（F1–F6）。
+
+#### 第 24 步：核心估算引擎（`rf-engine.js`）与配置（`config.js`）
+
+1. `config.js` 按 20.2.4 新增 `durationDataUrl` 与 `duration` 配置块。
+2. `rf-engine.js` 按 20.3.1–20.3.5 扩展 `buildModel()` 并新增 `computeTreeHash`、`compileDurationModel`、`estimateDuration`、`estimateForTxtFiles`、`formatDuration`。
+
+**检查**：`node scripts/check_frontend.js` 中 A1、A7、A8、A9、A11、A12、A13 全部零回退；并用 Node 核对 `RFEngine.computeTreeHash` 与 Python `fetch_duration_baseline.compute_tree_hash` 在真实 `data/suite-tags.json` 上输出完全一致。
+
+#### 第 25 步：后端兜底接口与前端加载层
+
+1. `server/api_server.py` 按 20.2.5 新增 `DURATION_BASELINE_FILE`、`GET /jenkins/109/api/durationBaseline` 与 `/status` 增补字段。
+2. `server/test_api_local.py` 新增 D1–D3（20.8.3）。
+3. `api-client.js` 按 20.2.6 新增 `loadDurationBaseline()`。
+
+**检查**：在临时隔离 `DATA_DIR` 下用 `server\venv\Scripts\python.exe` 运行全套后端用例（含原有用例 + B1–B10 + C1–C9 + D1–D3）全部通过；确认 `server/data/` 未被污染。
+
+#### 第 26 步：选择器页（`tag-selector.html` / `script.js` / `styles.css`）
+
+按 20.4 新增 DOM、`<script src="data/duration-baseline.js">`、样式（零裸 hex）与交互逻辑（零 `innerHTML`）。
+
+**检查**：S1–S24 不回退；S25–S32 全部通过。
+
+#### 第 27 步：txt 页（`txt-generator.html` / `config-generator.js` / `config-generator.css`）
+
+按 20.5 新增 DOM、`<script src="data/duration-baseline.js">`、样式（零裸 hex）与逐环境估算逻辑（零 `innerHTML`）。
+
+**检查**：T1–T25 不回退；T26–T30 全部通过。
+
+#### 第 28 步：部署脚本、自检与文档
+
+1. 更新 `deploy/deploy-to-jenkins.sh`、`deploy/jenkins-deploy.yml`（20.6.2）。
+2. 更新 `scripts/check_frontend.js`：更新 A4、A14，新增 A17–A20（20.6.3）。
+3. 更新 `README.md` 与 `docs/DEPLOYMENT.md`（增补采集脚本、环境变量 `DURATION_BASELINE_FILE`、`/durationBaseline` 接口与部署文件清单）。
+
+**检查**：`node scripts/check_frontend.js`（A1–A20）全部通过；`suite-tag-tree.html` 未被改动（R1–R6 不回退）。
+
+#### 第 29 步：总验收
+
+在 `scratch/` 中编写独立 E2E 驱动脚本（不提交进仓库），分别在 **HTTP（连本机真实 Flask 后端）** 与 **`file://`** 两种模式下跑完：
+- 空占位符态（验证 S25 / T26：0 报错且耗时区隐藏）；
+- 注入真实形态 fixture（匹配当前 `suite-tags.json` 的 `treeHash`，涵盖 `at_1100N_236`、`233_setup`、`data1_2100A_228`、`data2_2400A_227`、`data2_vdp_88`、`data1_2120_117`）跑完 S26–S32 与 T27–T30，同时回归原有 S1–S24、T1–T25、R1–R6、G1–G4；
+- 跑完全套后端用例（B1–B10、C1–C9、D1–D3）与采集脚本单测（F1–F6）；
+- 按 15.3 + 18.11.4 + 19.9.4 + 20.8.5 输出交付说明。
+
+---
+
+### 20.8 v1.3 验收清单
+
+#### 20.8.1 自动检查
+
+A1–A16 不回退；A4、A14 按 20.6.3 更新；新增 A17–A20（20.6.3）。
+
+#### 20.8.2 浏览器场景
+
+**选择器页**
+
+| # | 操作 | 期望 |
+|---|---|---|
+| S25 | 保持仓库初始空占位符 `data/duration-baseline.{json,js}` 打开选择器页并添加规则 `--include ci_nightANDL2ACL` | `#durationCard` 与 `#liveDurationHint` 均为 `hidden`；0 条 JS 异常、0 条 404/console.error；既有功能与 v1.2 完全一致 |
+| S26 | 注入有效 fixture 后打开选择器页，输入 `--include ci_nightANDL2ACL` | `#durationCard` 显示默认基准 `at_1100N_236` 的耗时与覆盖率，`#liveDurationHint` 同步显示；`#durationJobSelect` 按组展示有效 `test_suite` job 且不含 `104`/`105`/`106`/`ces`/`ptp`/`data2_2300` |
+| S27 | 切换 `#durationJobSelect` 至 `data2_2400A_227` → 切换「含升级」复选框 → 刷新页面 | 切 job 瞬间重算耗时变化；取消「含升级」后总耗时按 `ftp:false` 减少；刷新后仍保持选中的 `data2_2400A_227` 与取消升级状态（`localStorage` 记忆） |
+| S28 | 切换至无 Root 基准的 `233_setup` | `#durationIncludeUpgrade` 禁用且未勾选（`title` 说明无 Root 记录）；`#durationNotice` 显示「不含 Root 初始化/升级耗时」；展开「明细 ▾」看到用例耗时、`Root 初始化: 无基准`、套件 Setup/Teardown 及刷新时间 |
+| S29 | 输入 `--include regressionANDL2ACL`，切至 CI 专用床 `data1_2100A_228`（0 覆盖） | `#durationValue` 显示 `暂无基准`（**不得显示 Root Setup 时长**），`#liveDurationHint` 隐藏，`#durationNotice` 提示未运行过并出现一键切换按钮；点击该按钮立即切到高覆盖推荐 job 并展示真实预估耗时 |
+| S30 | 输入 `--include regressionANDL2ACL`，切至低覆盖床（覆盖 `< 50%`） | `#durationValue` 以 `≥` 前缀警示展示，`#durationNotice` 标「仅覆盖 X%，当前仅为局部下界」并提供一键切换按钮 |
+| S31 | 命中集合含大量 `skip_zero`（≥ 20%）及 `fail_fallback`（如切至 `data2_2400A_227`） | `#durationNotice` 出现 `SKIP(0s)` 提醒；展开明细准确列出 `历史 SKIP (0s)` 与 `FAIL 参考` 条数 |
+| S32 | 注入 `treeHash` 不匹配的过期 fixture 打开页面 | `#durationCard` 显示 `基准待同步` 与版本不一致警告，隐藏 job 下拉和明细按钮，不输出错误估算数字 |
+
+**txt 页**
+
+| # | 操作 | 期望 |
+|---|---|---|
+| T26 | 空占位符状态下勾选配置与 `2100.txt` | `#txtDurationBox` 保持 `hidden`；0 条 JS 异常与 console.error |
+| T27 | 注入有效 fixture 后勾选含 `--include ci_nightANDdata1` 的配置，并同时勾选 `105.txt`、`2100.txt`、`2400.txt`、`CES.txt` + 自定义 `108.txt` | `#txtDurationBox` 显示 5 行：`2100.txt` 与 `2400.txt` 显示对应 `test_suite` 测试床耗时与覆盖率；`105.txt` 显示 `非 test_suite（Sanity_V8）`；`CES.txt` 显示 `非 test_suite（legacy）`；`108.txt` 显示 `未映射测试床` |
+| T28 | 取消「含升级」勾选 | `2400.txt`（具备 `ftp:false`）预估耗时随之减少，刷新后状态保留，切回选择器页同步保持取消态 |
+| T29 | 勾选 `regressionANDL2ACL` 配置 + `2100.txt`（CI 床 0 覆盖） | `2100.txt` 行显示 `暂无基准`（不得吐出虚假 Root 时长） |
+| T30 | 取消勾选所有配置且清空临时参数（0 条合并 args），或点击 `Clear All` 清空已选文件 | `#txtDurationBox` 立即隐藏 |
+
+#### 20.8.3 后端用例（`server/test_api_local.py`）
+
+| # | 用例 | 期望 |
+|---|---|---|
+| D1 | 临时环境 `DURATION_BASELINE_FILE` 指向不存在路径，调用 `GET /durationBaseline` 与 `GET /status` | `/durationBaseline` 返回 `404`；`/status` 返回 `200` 且 `durationBaselineExists: false` |
+| D2 | 写入合法 `duration-baseline.json` 后调用 `GET /durationBaseline` 与 `GET /status` | `/durationBaseline` 返回 `200 { success: true, data: ... }`；`/status` 中 `durationBaselineExists: true` |
+| D3 | 验证新增字段不影响既有 `/suiteTags`、`/loadConfigs`、`/loadSnippets`、`/loadSettings`、`/backup` | 原有用例与 B1–B10、C1–C9 全部通过 |
+
+#### 20.8.4 采集脚本单测（`scripts/test_fetch_duration_baseline.py`）
+
+| # | 用例 | 期望 |
+|---|---|---|
+| F1 | 临时迷你 RF 套件目录（含多层目录、全小写与含大写文件名、`__init__.robot`、`AI_36_TP_Service`、`001_debug.robot`、1 组同文件重名 case）跑完整 `extract_suite_tags` → `build_suite_tag_tree` → `fetch_duration_baseline`（连本地 mock HTTP） | 生成合法 `duration-baseline.{json,js}`；大小写混合与全小写文件 100% 精准对齐；重名 case 两个 `caseIdx` 均有值；排除目录/文件不污染结果 |
+| F2 | mock API 返回含 `default`/`ftp:false` root setup、`0ms` 合法观测、`fail_fallback`、`skip_zero`、及一个 0 匹配 job（模拟 `data2_2300`） | `data2_2300` 被自动剔除出 `jobs` 与 `txtJobMap`；`root`、`s`、`c`、`ff`、`sz` 字段完全符合 20.2.2；`0ms` 保留未丢弃 |
+| F3 | `txtJobMap` 与 `nonTestSuiteTxts` 生成校验 | `2100.txt` 按 `seq` 排序；`105.txt`/`CES.txt` 进 `nonTestSuiteTxts` 而绝不进 `jobs` 或 `txtJobMap` |
+| F4 | `--keep-on-error` 容错验证：已有旧输出文件时指向不可达本地端口 | 旧的 `duration-baseline.{json,js}` 字节级完好保留，进程退出码为 `2` |
+| F5 | 未传 `--keep-on-error` 且 API 不可达 | 进程退出码为 `1`，且不破坏旧文件 |
+| F6 | 跨语言哈希校验：对仓库真实 `data/suite-tags.json` 分别由 Python 与 Node `RFEngine.computeTreeHash` 计算 `treeHash` | 两者 8 位十六进制完全相等 |
+
+#### 20.8.5 交付说明追加项
+
+1. F1–F6、D1–D3、A1–A20 的运行结果与实际命令。
+2. 20.8.2 每个场景在 HTTP 与 `file://` 下的验证结果，如实标明「已验证 / 部分验证 / 未验证」。
+3. 确认仓库内 `data/duration-baseline.{json,js}` 为 20.2.2 规定的**空占位符**（**不得**把测试用 mock fixture 留存在 `data/` 中）；用 `git status` 确认无临时文件、无 `server/data/`、无 scratch 脚本进入跟踪。
+
+### 20.9 v1.3 新增禁止事项
+
+1. **不得**把测试 mock 耗时数据提交进 `data/duration-baseline.{json,js}`（仓库只保留空占位符，真实数据在办公网/109 采集生成）。
+2. **不得**在 `matchedCaseCount === 0` 时展示 Root Setup 或任何非空耗时数字（D-20 坑 1）。
+3. **不得**把 `sanity_v8`（`104`/`105`/`106`）或 `legacy`（`ces`/`ptp1588`）纳入 `test_suite` job 下拉或强行套算耗时（D-17）。
+4. **不得**跨 job 合并或平均不同测试床的耗时基准（D-18）。
+5. **不得**在 `treeHash` 不一致时仍按整数下标估算耗时（D-21）。
+6. **不得**改动 `data/suite-tags.{json,js}` 结构、`suite-tag-tree.html`、`tokens.css`、既有后端接口和 `DataAPIServlet.java`。
+7. **不得**在本轮创建或修改 109 定时同步 Jenkins Job（该任务在另一会话单独跟进）。

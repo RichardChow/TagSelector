@@ -33,6 +33,11 @@
     global.APP_CONFIG = {
         apiBaseUrl: resolveApiBaseUrl(),
         suiteDataUrl: 'data/suite-tags.json',
+        durationDataUrl: 'data/duration-baseline.json',
+        duration: {
+            defaultJob: 'at_1100N_236',
+            lowCoverageThreshold: 0.5
+        },
 
         // Robot Framework Tag Taxonomy (normalized matching: lowercase, ignore spaces & underscores)
         tagTaxonomy: {

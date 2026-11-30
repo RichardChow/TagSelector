@@ -13,6 +13,8 @@
 
     const DRAFT_SESSION_KEY = 'ts.selector.draft';
     const HANDOFF_SESSION_KEY = 'ts.handoff.toTxt';
+    const DURATION_JOB_KEY = 'ts.duration.job';
+    const DURATION_UPGRADE_KEY = 'ts.duration.includeUpgrade';
 
     function deepClone(obj) {
         return JSON.parse(JSON.stringify(obj));
@@ -92,6 +94,12 @@
             this.settingsSource = 'cache';
             this.settingsErrorStatus = null;
 
+            // Runtime duration baseline estimation (Section 20.4)
+            this.durationModel = null;
+            this.durationDetailOpen = false;
+            this.selectedDurationJob = UI.storage.getString(DURATION_JOB_KEY, '');
+            this.durationIncludeUpgrade = UI.storage.getString(DURATION_UPGRADE_KEY, 'true') !== 'false';
+
             this.els = this._cacheDom();
             this._initShell();
             this._restoreSessionDraft();
@@ -119,8 +127,11 @@
                 'treeScroll', 'composerDock', 'composerHint', 'composerBox',
                 'autocompleteMenu', 'composerTokens', 'composerModePrefix', 'composerInput',
                 'composerModeSwitch', 'composerPresets', 'btnEditPresets', 'snippetBar', 'btnSnippetMore',
-                'btnClearComposer', 'liveHitPill', 'liveHitNumber', 'btnComposerSubmit',
+                'btnClearComposer', 'liveDurationHint', 'liveHitPill', 'liveHitNumber', 'btnComposerSubmit',
                 'rightPanel', 'btnCloseRight', 'fmtSwitch', 'outputCode', 'outputStats',
+                'durationCard', 'durationValue', 'durationCoverage', 'btnDurationDetail',
+                'durationJobSelect', 'durationUpgradeWrap', 'durationIncludeUpgrade',
+                'durationNotice', 'durationBreakdown',
                 'btnCopyOutput', 'btnSaveConfig', 'btnSendToTxt',
                 'matchedCount', 'matchedFilter', 'matchedList',
                 'importAllInput', 'importSingleInput', 'importReplaceInput'
@@ -128,6 +139,7 @@
             const out = {};
             ids.forEach(id => { out[id] = document.getElementById(id); });
             out.treeSearchKbd = this.els ? null : document.querySelector('#treeSearch + .kbd-hint');
+            out.durationControlsRow = out.durationCard ? out.durationCard.querySelector('.duration-controls-row') : null;
             return out;
         }
 
@@ -227,8 +239,13 @@
             this._renderSnippetBar();
 
             try {
-                const { data } = await this.api.loadSuiteTags();
-                this.model = RF.buildModel(data, TAX);
+                const [suiteRes, durRes] = await Promise.all([
+                    this.api.loadSuiteTags(),
+                    this.api.loadDurationBaseline()
+                ]);
+                this.model = RF.buildModel(suiteRes.data, TAX);
+                this.durationModel = RF.compileDurationModel(durRes && durRes.data, this.model);
+                this._initDurationControls();
                 this._renderSnapshotMeta();
                 this._populateOwners();
                 this._renderTeamTabCounts();
@@ -1521,7 +1538,278 @@
                 }
             }
 
+            this._renderDurationUI();
             this._renderMatchedInspector();
+        }
+
+        /* ==================== Runtime Duration Estimation Card (Section 20.4) ==================== */
+        _initDurationControls() {
+            const sel = this.els.durationJobSelect;
+            if (!sel) return;
+            sel.textContent = '';
+
+            this.durationIncludeUpgrade = UI.storage.getString(DURATION_UPGRADE_KEY, 'true') !== 'false';
+            if (this.els.durationIncludeUpgrade) {
+                this.els.durationIncludeUpgrade.checked = this.durationIncludeUpgrade;
+            }
+
+            const dm = this.durationModel;
+            if (!dm || dm.staleMismatch || !Array.isArray(dm.jobList) || dm.jobList.length === 0) {
+                return;
+            }
+
+            const savedJob = UI.storage.getString(DURATION_JOB_KEY, '');
+            const cfgDefaultJob = (CONFIG.duration && CONFIG.duration.defaultJob) ? CONFIG.duration.defaultJob : '';
+            if (savedJob && dm.jobsByName.has(savedJob)) {
+                this.selectedDurationJob = savedJob;
+            } else if (cfgDefaultJob && dm.jobsByName.has(cfgDefaultJob)) {
+                this.selectedDurationJob = cfgDefaultJob;
+            } else if (dm.defaultJob && dm.jobsByName.has(dm.defaultJob)) {
+                this.selectedDurationJob = dm.defaultJob;
+            } else {
+                this.selectedDurationJob = dm.jobList[0].name;
+            }
+
+            const byGroup = new Map();
+            dm.jobList.forEach(jm => {
+                const grpName = jm.group || 'Other';
+                if (!byGroup.has(grpName)) byGroup.set(grpName, []);
+                byGroup.get(grpName).push(jm);
+            });
+
+            byGroup.forEach((jobs, grpName) => {
+                const optGroup = document.createElement('optgroup');
+                optGroup.label = grpName;
+                jobs.forEach(jm => {
+                    const matchedCnt = (jm.stats && typeof jm.stats.matchedRunnable === 'number')
+                        ? jm.stats.matchedRunnable
+                        : 0;
+                    const opt = el('option', '', `${jm.name} · ${matchedCnt.toLocaleString()} 基准`);
+                    opt.value = jm.name;
+                    optGroup.appendChild(opt);
+                });
+                sel.appendChild(optGroup);
+            });
+
+            sel.value = this.selectedDurationJob;
+        }
+
+        _switchDurationJob(jobName) {
+            if (!this.durationModel || !this.durationModel.jobsByName.has(jobName)) return;
+            this.selectedDurationJob = jobName;
+            UI.storage.setString(DURATION_JOB_KEY, jobName);
+            if (this.els.durationJobSelect) {
+                this.els.durationJobSelect.value = jobName;
+            }
+            this._renderDurationUI();
+        }
+
+        _renderDurationUI() {
+            const card = this.els.durationCard;
+            const hint = this.els.liveDurationHint;
+            if (!card || !hint) return;
+
+            if (!this.model || !this.durationModel) {
+                card.hidden = true;
+                hint.hidden = true;
+                return;
+            }
+
+            const lowThreshold = (CONFIG.duration && typeof CONFIG.duration.lowCoverageThreshold === 'number')
+                ? CONFIG.duration.lowCoverageThreshold
+                : 0.5;
+            const est = RF.estimateDuration(this.evalResult, this.durationModel, {
+                jobName: this.selectedDurationJob,
+                includeUpgrade: this.durationIncludeUpgrade,
+                lowCoverageThreshold: lowThreshold
+            });
+
+            if (est.status === 'unavailable' || est.status === 'empty') {
+                card.hidden = true;
+                hint.hidden = true;
+                return;
+            }
+
+            if (est.status === 'stale') {
+                card.hidden = false;
+                if (this.els.durationControlsRow) this.els.durationControlsRow.hidden = true;
+                this.els.btnDurationDetail.hidden = true;
+                this.els.durationBreakdown.hidden = true;
+                this.els.durationValue.className = 'duration-value mono tabular is-warn';
+                this.els.durationValue.textContent = '基准待同步';
+                this.els.durationCoverage.hidden = true;
+                this.els.durationCoverage.textContent = '';
+                this.els.durationNotice.hidden = false;
+                this.els.durationNotice.className = 'duration-notice is-warn';
+                this.els.durationNotice.textContent = '耗时基准与当前用例树快照不一致，待重新采集刷新';
+                hint.hidden = true;
+                return;
+            }
+
+            card.hidden = false;
+            if (this.els.durationControlsRow) this.els.durationControlsRow.hidden = false;
+            this.selectedDurationJob = est.jobName;
+            if (this.els.durationJobSelect && this.els.durationJobSelect.value !== est.jobName) {
+                this.els.durationJobSelect.value = est.jobName;
+            }
+
+            const jm = est.jobMeta;
+            const chk = this.els.durationIncludeUpgrade;
+            const wrap = this.els.durationUpgradeWrap;
+            if (jm && chk && wrap) {
+                if (jm.canToggleUpgrade) {
+                    chk.disabled = false;
+                    chk.checked = this.durationIncludeUpgrade;
+                    wrap.classList.remove('is-disabled');
+                    wrap.title = '切换 Root 初始化是否包含版本升级（ftp_version=true / false）';
+                } else if (jm.hasRootDefault && !jm.hasRootFtpFalse) {
+                    chk.disabled = true;
+                    chk.checked = true;
+                    wrap.classList.add('is-disabled');
+                    wrap.title = '该基准仅有含升级（default）的 Root 初始化记录';
+                } else if (!jm.hasRootDefault && jm.hasRootFtpFalse) {
+                    chk.disabled = true;
+                    chk.checked = false;
+                    wrap.classList.add('is-disabled');
+                    wrap.title = '该基准仅有不含升级（ftp:false）的 Root 初始化记录';
+                } else {
+                    chk.disabled = true;
+                    chk.checked = false;
+                    wrap.classList.add('is-disabled');
+                    wrap.title = '该基准暂无 Root 初始化/升级耗时记录';
+                }
+            }
+
+            if (est.status === 'no_coverage') {
+                this.els.btnDurationDetail.hidden = true;
+                this.els.durationBreakdown.hidden = true;
+                this.els.durationValue.className = 'duration-value mono tabular is-warn';
+                this.els.durationValue.textContent = '暂无基准';
+                this.els.durationCoverage.hidden = false;
+                this.els.durationCoverage.textContent = `0/${est.totalCases}`;
+                this.els.durationNotice.hidden = false;
+                this.els.durationNotice.className = 'duration-notice is-warn';
+                this.els.durationNotice.textContent = '';
+                this.els.durationNotice.appendChild(el('span', '', `当前基准未运行过所选 ${est.totalCases} 条用例`));
+                if (est.suggestedJob) {
+                    const sugPct = Math.max(1, Math.round(est.suggestedJob.coveragePct * 100));
+                    const btn = el('button', 'duration-suggest-btn', `切换至 ${est.suggestedJob.jobName}（覆盖 ${sugPct}%）`);
+                    btn.type = 'button';
+                    btn.addEventListener('click', () => this._switchDurationJob(est.suggestedJob.jobName));
+                    this.els.durationNotice.appendChild(btn);
+                }
+                hint.hidden = true;
+                return;
+            }
+
+            const fmtTotal = RF.formatDuration(est.totalMs);
+            const rawPct = Math.round(est.coveragePct * 100);
+            const pct = est.matchedCaseCount === est.totalCases ? 100 : Math.min(99, Math.max(1, rawPct));
+            const highSkipZero = est.matchedCaseCount > 0 && (est.skipZeroCount / est.matchedCaseCount) >= 0.2;
+
+            if (est.status === 'low_coverage') {
+                this.els.durationValue.className = 'duration-value mono tabular is-warn';
+                this.els.durationValue.textContent = `≥ ${fmtTotal}`;
+                this.els.durationCoverage.hidden = false;
+                this.els.durationCoverage.textContent = `${est.matchedCaseCount}/${est.totalCases} · ${pct}%`;
+                this.els.durationNotice.hidden = false;
+                this.els.durationNotice.className = 'duration-notice is-warn';
+                this.els.durationNotice.textContent = '';
+                const warnParts = [`仅覆盖 ${pct}%，当前仅为局部下界`];
+                if (!est.hasRootSetup) warnParts.push('不含 Root 初始化/升级耗时');
+                if (highSkipZero) warnParts.push(`含 ${est.skipZeroCount} 条历史 SKIP(0s)`);
+                this.els.durationNotice.appendChild(el('span', '', warnParts.join(' · ')));
+                if (est.suggestedJob) {
+                    const sugPct = Math.max(1, Math.round(est.suggestedJob.coveragePct * 100));
+                    const btn = el('button', 'duration-suggest-btn', `切至 ${est.suggestedJob.jobName}（${sugPct}%）`);
+                    btn.type = 'button';
+                    btn.addEventListener('click', () => this._switchDurationJob(est.suggestedJob.jobName));
+                    this.els.durationNotice.appendChild(btn);
+                }
+                hint.hidden = false;
+                hint.className = 'live-duration-hint mono tabular is-warn';
+                hint.textContent = `≥ ${fmtTotal}`;
+            } else if (est.status === 'partial') {
+                this.els.durationValue.className = 'duration-value mono tabular';
+                this.els.durationValue.textContent = `≥ ${fmtTotal}`;
+                this.els.durationCoverage.hidden = false;
+                this.els.durationCoverage.textContent = `${est.matchedCaseCount}/${est.totalCases} · ${pct}%`;
+                const notes = [];
+                if (!est.hasRootSetup) notes.push('不含 Root 初始化/升级耗时');
+                if (highSkipZero) notes.push(`含 ${est.skipZeroCount} 条历史 SKIP(0s)`);
+                if (notes.length > 0) {
+                    this.els.durationNotice.hidden = false;
+                    this.els.durationNotice.className = 'duration-notice';
+                    this.els.durationNotice.textContent = notes.join(' · ');
+                } else {
+                    this.els.durationNotice.hidden = true;
+                    this.els.durationNotice.textContent = '';
+                }
+                hint.hidden = false;
+                hint.className = 'live-duration-hint mono tabular';
+                hint.textContent = `≥ ${fmtTotal}`;
+            } else {
+                this.els.durationValue.className = 'duration-value mono tabular';
+                this.els.durationValue.textContent = `约 ${fmtTotal}`;
+                this.els.durationCoverage.hidden = false;
+                this.els.durationCoverage.textContent = '100% 覆盖';
+                if (highSkipZero) {
+                    this.els.durationNotice.hidden = false;
+                    this.els.durationNotice.className = 'duration-notice';
+                    this.els.durationNotice.textContent = `含 ${est.skipZeroCount} 条历史 SKIP(0s)`;
+                } else {
+                    this.els.durationNotice.hidden = true;
+                    this.els.durationNotice.textContent = '';
+                }
+                hint.hidden = false;
+                hint.className = 'live-duration-hint mono tabular';
+                hint.textContent = `约 ${fmtTotal}`;
+            }
+
+            this.els.btnDurationDetail.hidden = false;
+            this.els.btnDurationDetail.setAttribute('aria-expanded', this.durationDetailOpen ? 'true' : 'false');
+            this.els.btnDurationDetail.textContent = this.durationDetailOpen ? '收起 ▴' : '明细 ▾';
+            this._renderDurationBreakdown(est);
+            this.els.durationBreakdown.hidden = !this.durationDetailOpen;
+        }
+
+        _renderDurationBreakdown(est) {
+            const box = this.els.durationBreakdown;
+            if (!box) return;
+            box.textContent = '';
+
+            const addRow = (label, value) => {
+                const row = el('div', 'duration-bd-row');
+                row.appendChild(el('span', 'duration-bd-k', label));
+                row.appendChild(el('span', 'duration-bd-v mono tabular', value));
+                box.appendChild(row);
+            };
+
+            addRow('用例耗时', `${RF.formatDuration(est.caseMs)}（${est.matchedCaseCount} / ${est.totalCases} 条）`);
+            addRow(
+                'Root 初始化',
+                est.hasRootSetup
+                    ? `${RF.formatDuration(est.rootSetupMs)}${est.effectiveIncludeUpgrade ? ' · 含升级' : ' · 不含升级'}`
+                    : '无基准'
+            );
+            addRow(
+                '套件 Setup / Teardown',
+                `${RF.formatDuration(est.nonRootOverheadMs + est.rootTdMs)}（${est.matchedSuiteCount} / ${est.usedSuiteCount} 层）`
+            );
+
+            if (est.skipZeroCount > 0) {
+                addRow('历史 SKIP (0s)', `${est.skipZeroCount} 条`);
+            }
+            if (est.failFallbackCount > 0) {
+                addRow('FAIL 参考', `${est.failFallbackCount} 条`);
+            }
+            if (est.missingCaseCount > 0) {
+                addRow('无历史基准', `${est.missingCaseCount} 条`);
+            }
+
+            const rawTs = (est.jobMeta && est.jobMeta.recomputedAt) || (this.durationModel && this.durationModel.generated) || '';
+            const tsText = UI.shortDateTime(rawTs) || '未知';
+            box.appendChild(el('div', 'duration-bd-foot', `基准刷新 ${tsText} · 按当前规则估算（未叠加测试床 YAML 固有排除）`));
         }
 
         _renderMatchedInspector() {
@@ -2513,6 +2801,49 @@
             this.els.liveHitPill.addEventListener('click', () => {
                 this.els.app.classList.remove('right-collapsed');
                 this.els.matchedFilter.focus();
+            });
+
+            if (this.els.liveDurationHint) {
+                this.els.liveDurationHint.addEventListener('click', () => {
+                    this.els.app.classList.remove('right-collapsed');
+                    if (this.els.durationCard && !this.els.durationCard.hidden) {
+                        this.els.durationCard.scrollIntoView({ block: 'nearest' });
+                    }
+                });
+            }
+
+            if (this.els.durationJobSelect) {
+                this.els.durationJobSelect.addEventListener('change', () => {
+                    this._switchDurationJob(this.els.durationJobSelect.value);
+                });
+            }
+
+            if (this.els.durationIncludeUpgrade) {
+                this.els.durationIncludeUpgrade.addEventListener('change', () => {
+                    this.durationIncludeUpgrade = Boolean(this.els.durationIncludeUpgrade.checked);
+                    UI.storage.setString(DURATION_UPGRADE_KEY, this.durationIncludeUpgrade ? 'true' : 'false');
+                    this._renderDurationUI();
+                });
+            }
+
+            if (this.els.btnDurationDetail) {
+                this.els.btnDurationDetail.addEventListener('click', () => {
+                    this.durationDetailOpen = !this.durationDetailOpen;
+                    this._renderDurationUI();
+                });
+            }
+
+            window.addEventListener('storage', (e) => {
+                if (e.key === DURATION_UPGRADE_KEY) {
+                    this.durationIncludeUpgrade = UI.storage.getString(DURATION_UPGRADE_KEY, 'true') !== 'false';
+                    this._renderDurationUI();
+                } else if (e.key === DURATION_JOB_KEY) {
+                    const nextJob = UI.storage.getString(DURATION_JOB_KEY, '');
+                    if (nextJob && this.durationModel && this.durationModel.jobsByName.has(nextJob)) {
+                        this.selectedDurationJob = nextJob;
+                        this._renderDurationUI();
+                    }
+                }
             });
 
             // Tree delegated clicks

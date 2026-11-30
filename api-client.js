@@ -10,6 +10,7 @@
             const cfg = config || global.APP_CONFIG || {};
             this.baseUrl = (cfg.apiBaseUrl || 'http://10.91.90.109:5000/jenkins/109/api').replace(/\/+$/, '');
             this.suiteDataUrl = cfg.suiteDataUrl || 'data/suite-tags.json';
+            this.durationDataUrl = cfg.durationDataUrl || 'data/duration-baseline.json';
             this.online = null;
         }
 
@@ -76,6 +77,58 @@
             }
 
             throw new Error('Unable to load suite-tags snapshot (data/suite-tags.json or data/suite-tags.js)');
+        }
+
+        /**
+         * Load compressed duration-baseline snapshot (Section 20.2.6):
+         * 1) Static JSON (when served via http/https)
+         * 2) Backend API /durationBaseline (can override empty static placeholder)
+         * 3) Inline JS bundle window.DURATION_BASELINE_DATA (works offline & file://)
+         * 4) Graceful { data: null, source: 'none' } fallback (never throws)
+         */
+        async loadDurationBaseline() {
+            const isHttp = global.location && /^https?:$/i.test(global.location.protocol);
+            let staticPlaceholder = null;
+
+            if (isHttp && this.durationDataUrl) {
+                try {
+                    const data = await this._fetchJson(`${this.durationDataUrl}?t=${Date.now()}`);
+                    if (data && data.schemaVersion === 1) {
+                        if (!data.empty && data.jobs && Object.keys(data.jobs).length > 0) {
+                            return { data, source: 'static-json' };
+                        }
+                        staticPlaceholder = data;
+                    }
+                } catch (_) {
+                    // fall through to API or inline JS
+                }
+            }
+
+            if (isHttp) {
+                try {
+                    const res = await this._fetchJson(`${this.baseUrl}/durationBaseline`);
+                    if (res && res.data && res.data.schemaVersion === 1) {
+                        if (!res.data.empty && res.data.jobs && Object.keys(res.data.jobs).length > 0) {
+                            return { data: res.data, source: 'api' };
+                        }
+                        if (!staticPlaceholder) {
+                            return { data: res.data, source: 'api' };
+                        }
+                    }
+                } catch (_) {
+                    // fall through to static placeholder or inline JS
+                }
+            }
+
+            if (staticPlaceholder) {
+                return { data: staticPlaceholder, source: 'static-json' };
+            }
+
+            if (global.DURATION_BASELINE_DATA && global.DURATION_BASELINE_DATA.schemaVersion === 1) {
+                return { data: global.DURATION_BASELINE_DATA, source: 'inline-bundle' };
+            }
+
+            return { data: null, source: 'none' };
         }
 
         async loadConfigs() {

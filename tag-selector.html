@@ -155,6 +155,8 @@
             </div>
             <div class="composer-status">
               <button id="btnClearComposer" class="preset-pill" type="button" hidden>清空</button>
+              <button id="liveDurationHint" class="live-duration-hint mono tabular" type="button" hidden
+                      title="点击查看右侧预估耗时明细"></button>
               <button id="liveHitPill" class="live-hit-pill" type="button"
                       title="点击查看右侧命中明细（已扣除流水线默认跳过的 debug 用例）">
                 <span class="hit-dot"></span>
@@ -189,6 +191,24 @@
       <div class="output-section">
         <pre id="outputCode" class="code-block"></pre>
         <div id="outputStats" class="output-stats"></div>
+        <div id="durationCard" class="duration-card" hidden>
+          <div class="duration-main-row">
+            <div class="duration-value-wrap">
+              <span id="durationValue" class="duration-value mono tabular">—</span>
+              <span id="durationCoverage" class="duration-cov"></span>
+            </div>
+            <button id="btnDurationDetail" class="btn-micro" type="button" aria-expanded="false">明细 ▾</button>
+          </div>
+          <div class="duration-controls-row">
+            <select id="durationJobSelect" class="duration-job-select" aria-label="参考测试床基准"></select>
+            <label id="durationUpgradeWrap" class="duration-upgrade-toggle">
+              <input id="durationIncludeUpgrade" type="checkbox" checked>
+              <span>含升级</span>
+            </label>
+          </div>
+          <div id="durationNotice" class="duration-notice" hidden></div>
+          <div id="durationBreakdown" class="duration-breakdown" hidden></div>
+        </div>
         <div class="output-cta-row">
           <button id="btnCopyOutput" class="btn-primary" type="button" style="flex:1" disabled>复制参数</button>
           <button id="btnSaveConfig" class="btn-secondary" type="button" disabled>保存配置</button>
@@ -235,6 +255,7 @@
 
   <script src="config.js"></script>
   <script src="data/suite-tags.js"></script>
+  <script src="data/duration-baseline.js"></script>
   <script src="rf-engine.js"></script>
   <script src="api-client.js"></script>
   <script src="ui-common.js"></script>

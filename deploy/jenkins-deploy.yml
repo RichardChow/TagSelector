@@ -23,7 +23,9 @@ pipeline {
                         'script.js',
                         'config-generator.js',
                         'data/suite-tags.json',
-                        'data/suite-tags.js'
+                        'data/suite-tags.js',
+                        'data/duration-baseline.json',
+                        'data/duration-baseline.js'
                     ]
                     required.each { f ->
                         if (!fileExists(f)) {
@@ -42,7 +44,7 @@ pipeline {
                     cp tag-selector.html txt-generator.html suite-tag-tree.html "${PUBLISH_DIR}/"
                     cp config.js rf-engine.js api-client.js ui-common.js script.js config-generator.js "${PUBLISH_DIR}/"
                     cp tokens.css styles.css config-generator.css "${PUBLISH_DIR}/"
-                    cp data/suite-tags.json data/suite-tags.js "${PUBLISH_DIR}/data/"
+                    cp data/suite-tags.json data/suite-tags.js data/duration-baseline.json data/duration-baseline.js "${PUBLISH_DIR}/data/"
                     chmod 755 "${PUBLISH_DIR}" "${PUBLISH_DIR}/data"
                     chmod 644 "${PUBLISH_DIR}"/*.html "${PUBLISH_DIR}"/*.css "${PUBLISH_DIR}"/*.js "${PUBLISH_DIR}"/data/*
                 """

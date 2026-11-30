@@ -12,6 +12,7 @@
     const TAX = CONFIG.tagTaxonomy || RF.DEFAULT_TAXONOMY;
 
     const HANDOFF_SESSION_KEY = 'ts.handoff.toTxt';
+    const DURATION_UPGRADE_KEY = 'ts.duration.includeUpgrade';
 
     function deepClone(obj) {
         return JSON.parse(JSON.stringify(obj));
@@ -77,6 +78,10 @@
 
             this.yamlContent = '';
 
+            // Runtime duration baseline estimation per environment file (Section 20.5)
+            this.durationModel = null;
+            this.durationIncludeUpgrade = UI.storage.getString(DURATION_UPGRADE_KEY, 'true') !== 'false';
+
             this.els = this._cacheDom();
             this._initShell();
             this._bindEvents();
@@ -100,10 +105,13 @@
                 'composerModeSwitch', 'composerPresets', 'snippetBar', 'btnSnippetMore', 'btnSaveSnippet',
                 'btnClearComposer', 'liveHitPill', 'btnComposerSubmit',
                 'rightPanel', 'btnCloseRight', 'previewStatus', 'yamlPreview',
-                'yamlStatsLine', 'btnCopyYaml', 'btnGenerate', 'generateHint'
+                'yamlStatsLine', 'txtDurationBox', 'txtDurationIncludeUpgrade',
+                'txtDurationList', 'txtDurationFoot',
+                'btnCopyYaml', 'btnGenerate', 'generateHint'
             ];
             const out = {};
             ids.forEach(id => { out[id] = document.getElementById(id); });
+            out.txtDurationUpgradeWrap = out.txtDurationBox ? out.txtDurationBox.querySelector('.duration-upgrade-toggle') : null;
             return out;
         }
 
@@ -115,6 +123,10 @@
             // Section 6.6: Right panel always starts expanded on TXT page; left collapses < 1080px
             if (window.innerWidth < 1080) {
                 this.els.app.classList.add('left-collapsed');
+            }
+
+            if (this.els.txtDurationIncludeUpgrade) {
+                this.els.txtDurationIncludeUpgrade.checked = this.durationIncludeUpgrade;
             }
 
             this.composer = new UI.Composer({
@@ -212,15 +224,21 @@
 
         async _loadSnapshotOptional() {
             try {
-                const { data } = await this.api.loadSuiteTags();
-                this.model = RF.buildModel(data, TAX);
+                const [suiteRes, durRes] = await Promise.all([
+                    this.api.loadSuiteTags(),
+                    this.api.loadDurationBaseline()
+                ]);
+                this.model = RF.buildModel(suiteRes.data, TAX);
+                this.durationModel = RF.compileDurationModel(durRes && durRes.data, this.model);
                 const s = this.model.stats;
                 this.els.snapshotStamp.textContent = `${s.suites} Suites · ${s.cases.toLocaleString()} 用例`;
                 this.els.snapshotStamp.title = `${s.suites} Suites · ${s.files} 文件 · ${s.cases} 用例 · ${s.uniqueTags} Tag`;
             } catch (_) {
                 this.model = null;
+                this.durationModel = null;
                 this.els.snapshotStamp.textContent = '快照未加载';
             }
+            this._renderTxtDurationBox();
         }
 
         async loadConfigs() {
@@ -1068,6 +1086,120 @@
             } else {
                 this.els.generateHint.textContent = `就绪：将生成 ${fileCount} 个 .txt 文件（只有基础参数，不含 args）。`;
             }
+
+            this._renderTxtDurationBox();
+        }
+
+        _renderTxtDurationBox() {
+            const box = this.els.txtDurationBox;
+            const listEl = this.els.txtDurationList;
+            const footEl = this.els.txtDurationFoot;
+            if (!box || !listEl || !footEl) return;
+
+            if (!this.model || !this.durationModel || this.selectedFiles.length === 0) {
+                box.hidden = true;
+                return;
+            }
+
+            const merged = this._collectMergedArgs();
+            if (!merged.all || merged.all.length === 0) {
+                box.hidden = true;
+                return;
+            }
+
+            if (this.els.txtDurationIncludeUpgrade) {
+                this.els.txtDurationIncludeUpgrade.checked = this.durationIncludeUpgrade;
+            }
+
+            if (this.durationModel.staleMismatch) {
+                box.hidden = false;
+                if (this.els.txtDurationUpgradeWrap) this.els.txtDurationUpgradeWrap.hidden = true;
+                listEl.textContent = '';
+                footEl.className = 'txt-duration-foot is-warn';
+                footEl.textContent = '耗时基准与当前用例树快照不一致，待重新采集刷新';
+                return;
+            }
+
+            if (this.els.txtDurationUpgradeWrap) this.els.txtDurationUpgradeWrap.hidden = false;
+            const normalized = RF.normalizeConfig({ args: merged.all });
+            const evalRes = RF.evaluateRules(this.model, normalized ? normalized.rules : {});
+
+            box.hidden = false;
+            listEl.textContent = '';
+
+            if (!evalRes || evalRes.matchedCount === 0) {
+                footEl.className = 'txt-duration-foot';
+                footEl.textContent = '当前合并参数命中 0 条可执行用例';
+                return;
+            }
+
+            const lowThreshold = (CONFIG.duration && typeof CONFIG.duration.lowCoverageThreshold === 'number')
+                ? CONFIG.duration.lowCoverageThreshold
+                : 0.5;
+            const items = RF.estimateForTxtFiles(evalRes, this.durationModel, this.selectedFiles, {
+                includeUpgrade: this.durationIncludeUpgrade,
+                lowCoverageThreshold: lowThreshold
+            });
+
+            items.forEach(item => {
+                const row = el('div', 'txt-duration-row');
+                const left = el('span', 'txt-duration-left');
+                left.appendChild(el('span', 'txt-duration-file', item.fileName));
+
+                if (item.kind === 'test_suite') {
+                    const altCount = Array.isArray(item.alternatives) ? item.alternatives.length : 0;
+                    const jobLabel = altCount > 1 ? `${item.jobName} +${altCount - 1}` : item.jobName;
+                    const jobSpan = el('span', 'txt-duration-job', jobLabel);
+                    let altTooltip = '';
+                    if (altCount > 1) {
+                        altTooltip = item.alternatives.map(alt => {
+                            const ae = alt.estimate;
+                            if (!ae || ae.status === 'no_coverage') {
+                                return `${alt.jobName}: 暂无基准 (0/${ae ? ae.totalCases : 0})`;
+                            }
+                            const apct = ae.matchedCaseCount === ae.totalCases
+                                ? 100
+                                : Math.min(99, Math.max(1, Math.round(ae.coveragePct * 100)));
+                            const apfx = ae.status === 'complete' ? '约' : '≥';
+                            return `${alt.jobName}: ${apfx} ${RF.formatDuration(ae.totalMs)} (${ae.matchedCaseCount}/${ae.totalCases}, ${apct}%)`;
+                        }).join('\n');
+                        jobSpan.title = altTooltip;
+                    }
+                    left.appendChild(jobSpan);
+                    row.appendChild(left);
+
+                    const est = item.estimate;
+                    if (!est || est.status === 'no_coverage') {
+                        const right = el('span', 'txt-duration-right is-warn', '暂无基准');
+                        right.title = `当前基准 ${item.jobName} 未运行过所选 ${evalRes.matchedCount} 条用例`;
+                        row.appendChild(right);
+                    } else {
+                        const fmt = RF.formatDuration(est.totalMs);
+                        const pct = est.matchedCaseCount === est.totalCases
+                            ? 100
+                            : Math.min(99, Math.max(1, Math.round(est.coveragePct * 100)));
+                        const pfx = est.status === 'complete' ? '约' : '≥';
+                        const isWarn = est.status === 'low_coverage';
+                        const right = el('span', `txt-duration-right${isWarn ? ' is-warn' : ''}`, `${pfx} ${fmt} · ${pct}%`);
+                        const tips = [`${item.jobName}：覆盖 ${est.matchedCaseCount}/${est.totalCases} 条（${pct}%）`];
+                        if (!est.hasRootSetup) tips.push('不含 Root 初始化/升级耗时');
+                        if (altTooltip) tips.push(altTooltip);
+                        right.title = tips.join('\n');
+                        row.appendChild(right);
+                    }
+                } else if (item.kind === 'non_test_suite') {
+                    row.appendChild(left);
+                    row.appendChild(el('span', 'txt-duration-right is-muted', `非 test_suite（${item.label}）`));
+                } else {
+                    row.appendChild(left);
+                    row.appendChild(el('span', 'txt-duration-right is-muted', '未映射测试床'));
+                }
+
+                listEl.appendChild(row);
+            });
+
+            footEl.className = 'txt-duration-foot';
+            footEl.textContent = `命中 ${evalRes.matchedCount.toLocaleString()} 用例 · 未叠加测试床 YAML 固有排除`;
         }
 
         /* ==================== Environment Files & Custom Filename (Section 9.7 & 19.6) ==================== */
@@ -2064,6 +2196,21 @@
 
             this.els.btnCopyYaml.addEventListener('click', () => {
                 if (this.yamlContent) UI.copyText(this.yamlContent, 'YAML 预览已复制');
+            });
+
+            if (this.els.txtDurationIncludeUpgrade) {
+                this.els.txtDurationIncludeUpgrade.addEventListener('change', () => {
+                    this.durationIncludeUpgrade = Boolean(this.els.txtDurationIncludeUpgrade.checked);
+                    UI.storage.setString(DURATION_UPGRADE_KEY, this.durationIncludeUpgrade ? 'true' : 'false');
+                    this._renderTxtDurationBox();
+                });
+            }
+
+            window.addEventListener('storage', (e) => {
+                if (e.key === DURATION_UPGRADE_KEY) {
+                    this.durationIncludeUpgrade = UI.storage.getString(DURATION_UPGRADE_KEY, 'true') !== 'false';
+                    this._renderTxtDurationBox();
+                }
             });
 
             this.els.btnGenerate.addEventListener('click', () => this._generateFiles());

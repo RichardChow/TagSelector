@@ -7,7 +7,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-JENKINS_HOME="${JENKINS_HOME:-/var/lib/jenkins}"
+JENKINS_HOME="${JENKINS_HOME:-/home/enm/jenkins}"
 DEPLOY_DIR="${DEPLOY_DIR:-$JENKINS_HOME/userContent/test-selector}"
 
 echo "============================================"
@@ -31,6 +31,8 @@ required_files=(
     "config-generator.js"
     "data/suite-tags.json"
     "data/suite-tags.js"
+    "data/duration-baseline.json"
+    "data/duration-baseline.js"
 )
 
 for rel in "${required_files[@]}"; do

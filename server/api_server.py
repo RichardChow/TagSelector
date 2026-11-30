@@ -72,6 +72,10 @@ SUITE_TAGS_FILE = os.environ.get(
     'SUITE_TAGS_FILE',
     os.path.join(REPO_ROOT, 'data', 'suite-tags.json')
 )
+DURATION_BASELINE_FILE = os.environ.get(
+    'DURATION_BASELINE_FILE',
+    os.path.join(REPO_ROOT, 'data', 'duration-baseline.json')
+)
 
 # 文件名白名单：仅允许常见安全文件名字符，强制 .txt 扩展名，杜绝路径穿越
 SAFE_TXT_FILENAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._()\- ]{0,95}\.txt$', re.IGNORECASE)
@@ -188,6 +192,22 @@ def get_suite_tags():
         })
     except Exception as e:
         logger.error(f"❌ 获取 Suite Tag 快照异常: {e}")
+        return jsonify({'error': f'服务器错误: {e}'}), 500
+
+
+@app.route('/jenkins/109/api/durationBaseline', methods=['GET'])
+def get_duration_baseline():
+    """获取由 scripts/fetch_duration_baseline.py 生成的耗时基准快照（v1.3 兜底接口）"""
+    try:
+        data = load_json_file(DURATION_BASELINE_FILE)
+        if data is None:
+            return jsonify({'error': '未找到耗时基准文件', 'path': DURATION_BASELINE_FILE}), 404
+        return jsonify({
+            'success': True,
+            'data': data
+        })
+    except Exception as e:
+        logger.error(f"❌ 获取耗时基准文件异常: {e}")
         return jsonify({'error': f'服务器错误: {e}'}), 500
 
 
@@ -960,6 +980,7 @@ def api_status():
             'snippetsExists': os.path.exists(SNIPPETS_FILE),
             'settingsExists': os.path.exists(SETTINGS_FILE),
             'suiteTagsExists': os.path.exists(SUITE_TAGS_FILE),
+            'durationBaselineExists': os.path.exists(DURATION_BASELINE_FILE),
             'version': '2.0'
         })
     except Exception as e:
@@ -1150,5 +1171,6 @@ if __name__ == '__main__':
     logger.info("🚀 测试标签选择器 API 服务器 v2.0 启动中...")
     logger.info(f"📁 数据目录: {DATA_DIR}")
     logger.info(f"🌲 Suite Tag 快照: {SUITE_TAGS_FILE}")
+    logger.info(f"⏱️ 耗时基准文件: {DURATION_BASELINE_FILE}")
     logger.info(f"🌐 监听地址: http://{host}:{port}/jenkins/109/api/")
     app.run(host=host, port=port, debug=debug, threaded=True)

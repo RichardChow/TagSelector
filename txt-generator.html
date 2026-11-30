@@ -253,6 +253,17 @@
       <div class="output-section">
         <pre id="yamlPreview" class="code-block yaml-code-block"></pre>
         <div id="yamlStatsLine" class="output-stats"></div>
+        <div id="txtDurationBox" class="txt-duration-box" hidden>
+          <div class="txt-duration-head">
+            <span class="txt-duration-title">按环境预估耗时</span>
+            <label class="duration-upgrade-toggle">
+              <input id="txtDurationIncludeUpgrade" type="checkbox" checked>
+              <span>含升级</span>
+            </label>
+          </div>
+          <div id="txtDurationList" class="txt-duration-list"></div>
+          <div id="txtDurationFoot" class="txt-duration-foot"></div>
+        </div>
         <div class="output-cta-row">
           <button id="btnCopyYaml" class="btn-secondary" type="button" style="width:100%" disabled>Copy YAML Preview</button>
         </div>
@@ -310,6 +321,7 @@
 
   <script src="config.js"></script>
   <script src="data/suite-tags.js"></script>
+  <script src="data/duration-baseline.js"></script>
   <script src="rf-engine.js"></script>
   <script src="api-client.js"></script>
   <script src="ui-common.js"></script>

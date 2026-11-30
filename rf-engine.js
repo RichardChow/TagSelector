@@ -203,6 +203,63 @@
         return normalizeRF(ownerDisplay);
     }
 
+    /** Feed UTF-8 encoded bytes of str into 32-bit FNV-1a accumulator (browser + Node identical) */
+    function fnv1aFeedUtf8(h, str) {
+        const s = String(str || '');
+        for (let i = 0; i < s.length; i++) {
+            const c = s.charCodeAt(i);
+            if (c < 0x80) {
+                h = Math.imul(h ^ c, 0x01000193) >>> 0;
+            } else if (c < 0x800) {
+                h = Math.imul(h ^ (0xc0 | (c >> 6)), 0x01000193) >>> 0;
+                h = Math.imul(h ^ (0x80 | (c & 0x3f)), 0x01000193) >>> 0;
+            } else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
+                const c2 = s.charCodeAt(++i);
+                const cp = 0x10000 + (((c & 0x3ff) << 10) | (c2 & 0x3ff));
+                h = Math.imul(h ^ (0xf0 | (cp >> 18)), 0x01000193) >>> 0;
+                h = Math.imul(h ^ (0x80 | ((cp >> 12) & 0x3f)), 0x01000193) >>> 0;
+                h = Math.imul(h ^ (0x80 | ((cp >> 6) & 0x3f)), 0x01000193) >>> 0;
+                h = Math.imul(h ^ (0x80 | (cp & 0x3f)), 0x01000193) >>> 0;
+            } else {
+                h = Math.imul(h ^ (0xe0 | (c >> 12)), 0x01000193) >>> 0;
+                h = Math.imul(h ^ (0x80 | ((c >> 6) & 0x3f)), 0x01000193) >>> 0;
+                h = Math.imul(h ^ (0x80 | (c & 0x3f)), 0x01000193) >>> 0;
+            }
+        }
+        return h >>> 0;
+    }
+
+    /** Compute 8-char hex FNV-1a 32-bit treeHash matching fetch_duration_baseline.py (Section 20.2.1) */
+    function computeTreeHash(rawData) {
+        if (!rawData || typeof rawData !== 'object') return '00000000';
+        const pool = (rawData.p || '').split('\n');
+        const rootName = rawData.source || 'test_suite';
+        let h = 0x811c9dc5;
+        h = fnv1aFeedUtf8(h, `R:${rootName}\n`);
+
+        function walk(rawNode) {
+            const name = pool[rawNode[0]];
+            h = fnv1aFeedUtf8(h, `S:${name}\n`);
+            if (rawNode.length >= 4) {
+                const rawCases = rawNode[2] || [];
+                for (let i = 0; i < rawCases.length; i++) {
+                    h = fnv1aFeedUtf8(h, `C:${pool[rawCases[i][0]]}\n`);
+                }
+            } else {
+                const children = rawNode[2] || [];
+                for (let i = 0; i < children.length; i++) {
+                    walk(children[i]);
+                }
+            }
+        }
+
+        const top = rawData.t || [];
+        for (let i = 0; i < top.length; i++) {
+            walk(top[i]);
+        }
+        return (h >>> 0).toString(16).padStart(8, '0');
+    }
+
     /**
      * Decode compact snapshot ({ generated, source, r, p, t }) into a rich, indexed model.
      */
@@ -211,6 +268,7 @@
         const pool = (rawData.p || '').split('\n');
         const rootName = rawData.source || 'test_suite';
         const rootForceTags = Array.isArray(rawData.r) ? rawData.r.map(i => pool[i]) : [];
+        let nextSuiteIdx = 1; // 0 is reserved for rootName (Section 20.2.1)
 
         const nodesById = new Map();
         const allCases = [];
@@ -282,12 +340,14 @@
             return out;
         }
 
-        function buildNode(rawNode, pathId, depth, inheritedTags, parentSegments, topSuiteName, parentId) {
+        function buildNode(rawNode, pathId, depth, inheritedTags, parentSegments, topSuiteName, parentId, parentSuiteIdxs) {
             const name = pool[rawNode[0]];
             const ownTags = decodeTags(rawNode[1]);
             const isFile = rawNode.length >= 4;
             const curTop = topSuiteName || name;
             const segments = parentSegments.concat([name]);
+            const suiteIdx = nextSuiteIdx++;
+            const curSuiteIdxs = parentSuiteIdxs.concat([suiteIdx]);
             const effTags = unionTags(inheritedTags, ownTags);
             const effNormSet = new Set(effTags.map(normalizeRF));
 
@@ -303,6 +363,7 @@
                 parentId: parentId || null,
                 type: isFile ? 'file' : (depth === 0 ? 'suite' : 'subsuite'),
                 depth,
+                suiteIdx,
                 name,
                 rfSegment: toRFSuiteSegment(name),
                 suiteSegments: segments,
@@ -367,11 +428,14 @@
                         }
                     });
 
+                    const caseIdx = allCases.length;
                     const caseNode = {
                         id: cId,
                         parentId: pathId,
                         type: 'case',
                         depth: depth + 1,
+                        caseIdx,
+                        ancestorSuiteIdxs: curSuiteIdxs,
                         name: cName,
                         line: cLine,
                         fileName: name,
@@ -415,7 +479,7 @@
             } else {
                 const rawChildren = rawNode[2] || [];
                 rawChildren.forEach((ch, idx) => {
-                    const childNode = buildNode(ch, `${pathId}.${idx}`, depth + 1, effTags, segments, curTop, pathId);
+                    const childNode = buildNode(ch, `${pathId}.${idx}`, depth + 1, effTags, segments, curTop, pathId, curSuiteIdxs);
                     node.children.push(childNode);
 
                     node.totalCases += childNode.totalCases;
@@ -436,7 +500,7 @@
         }
 
         const rootNodes = (rawData.t || []).map((rn, idx) =>
-            buildNode(rn, String(idx), 0, rootForceTags, [rootName], null, null)
+            buildNode(rn, String(idx), 0, rootForceTags, [rootName], null, null, [0])
         );
 
         const ownersSorted = Array.from(ownerIndex.values()).sort((a, b) =>
@@ -453,6 +517,8 @@
         return {
             generated: rawData.generated || '',
             source: rootName,
+            treeHash: computeTreeHash(rawData),
+            suiteCount: nextSuiteIdx,
             rootForceTags,
             taxonomy: tax,
             rootNodes,
@@ -859,6 +925,519 @@
         return out;
     }
 
+    function normalizeJobGroup(rawGroup, jobName) {
+        const jn = String(jobName || '').toLowerCase();
+        if (jn.startsWith('data1_')) return 'Data1';
+        if (jn.startsWith('data2_')) return 'Data2';
+        return String(rawGroup || 'Other');
+    }
+
+    function jobGroupRank(group) {
+        if (group === 'AT CI_Night') return 0;
+        if (group === 'AT Regression') return 1;
+        if (String(group || '').startsWith('AT')) return 2;
+        if (group === 'Data1') return 3;
+        if (group === 'Data2') return 4;
+        return 5;
+    }
+
+    /**
+     * Format duration milliseconds into human-readable compact text (Section 20.3.5).
+     */
+    function formatDuration(ms) {
+        if (ms == null || typeof ms !== 'number' || Number.isNaN(ms) || ms < 0) return '—';
+        if (ms === 0) return '0s';
+        if (ms < 1000) return '< 1s';
+        const totalSec = Math.round(ms / 1000);
+        if (totalSec < 60) return `${totalSec}s`;
+        if (totalSec < 3600) {
+            const m = Math.floor(totalSec / 60);
+            const s = totalSec % 60;
+            return s === 0 ? `${m}m` : `${m}m ${s}s`;
+        }
+        const totalMin = Math.round(totalSec / 60);
+        const h = Math.floor(totalMin / 60);
+        const m = totalMin % 60;
+        return m === 0 ? `${h}h` : `${h}h ${m}m`;
+    }
+
+    /**
+     * Compile raw duration-baseline JSON into a lazy typed-array model (Section 20.3.2).
+     * Returns null when rawDuration is absent, empty placeholder, or contains zero valid jobs.
+     */
+    function compileDurationModel(rawDuration, suiteModel) {
+        if (!rawDuration || typeof rawDuration !== 'object') return null;
+        if (rawDuration.schemaVersion !== 1 || rawDuration.empty === true) return null;
+        const rawJobs = rawDuration.jobs;
+        if (!rawJobs || typeof rawJobs !== 'object') return null;
+
+        const snapRef = (rawDuration.snapshotRef && typeof rawDuration.snapshotRef === 'object')
+            ? rawDuration.snapshotRef
+            : {};
+        const staleMismatch = Boolean(
+            suiteModel &&
+            suiteModel.treeHash &&
+            snapRef.treeHash &&
+            snapRef.treeHash !== suiteModel.treeHash
+        );
+
+        const caseCount = suiteModel && Array.isArray(suiteModel.allCases)
+            ? suiteModel.allCases.length
+            : (Number(snapRef.caseCount) || 0);
+        const suiteCount = suiteModel && typeof suiteModel.suiteCount === 'number'
+            ? suiteModel.suiteCount
+            : (Number(snapRef.suiteCount) || 0);
+
+        const jobsByName = new Map();
+        const jobList = [];
+
+        Object.keys(rawJobs).forEach(name => {
+            const j = rawJobs[name];
+            if (!j || typeof j !== 'object') return;
+            const stats = (j.stats && typeof j.stats === 'object') ? j.stats : {};
+            const cArr = Array.isArray(j.c) ? j.c : [];
+            const matchedRunnable = typeof stats.matchedRunnable === 'number'
+                ? stats.matchedRunnable
+                : Math.floor(cArr.length / 2);
+            if (matchedRunnable <= 0) return;
+
+            const rootArr = Array.isArray(j.root) ? j.root : [null, null];
+            const rootDef = (typeof rootArr[0] === 'number' && rootArr[0] >= 0) ? rootArr[0] : null;
+            const rootFtpF = (typeof rootArr[1] === 'number' && rootArr[1] >= 0) ? rootArr[1] : null;
+            const group = normalizeJobGroup(j.group, name);
+
+            const meta = {
+                name,
+                group,
+                testLevel: j.testLevel || '',
+                txt: j.txt || null,
+                seq: typeof j.seq === 'number' ? j.seq : null,
+                recomputedAt: j.recomputedAt || '',
+                stats: {
+                    matchedRunnable,
+                    totalRunnable: typeof stats.totalRunnable === 'number' ? stats.totalRunnable : 0,
+                    matchedSuites: typeof stats.matchedSuites === 'number' ? stats.matchedSuites : 0,
+                    totalSuites: typeof stats.totalSuites === 'number' ? stats.totalSuites : suiteCount,
+                    failFallbackCount: typeof stats.failFallbackCount === 'number' ? stats.failFallbackCount : 0,
+                    skipZeroCount: typeof stats.skipZeroCount === 'number' ? stats.skipZeroCount : 0
+                },
+                hasRootDefault: rootDef !== null,
+                hasRootFtpFalse: rootFtpF !== null,
+                canToggleUpgrade: rootDef !== null && rootFtpF !== null,
+                _raw: j
+            };
+            jobsByName.set(name, meta);
+            jobList.push(meta);
+        });
+
+        if (jobList.length === 0) return null;
+
+        jobList.sort((a, b) => {
+            const ga = jobGroupRank(a.group);
+            const gb = jobGroupRank(b.group);
+            if (ga !== gb) return ga - gb;
+            if (b.stats.matchedRunnable !== a.stats.matchedRunnable) {
+                return b.stats.matchedRunnable - a.stats.matchedRunnable;
+            }
+            return a.name.localeCompare(b.name);
+        });
+
+        const txtJobMap = {};
+        const rawTxtMap = (rawDuration.txtJobMap && typeof rawDuration.txtJobMap === 'object')
+            ? rawDuration.txtJobMap
+            : {};
+        Object.keys(rawTxtMap).forEach(k => {
+            const arr = Array.isArray(rawTxtMap[k]) ? rawTxtMap[k].filter(jn => jobsByName.has(jn)) : [];
+            if (arr.length > 0) txtJobMap[k.toLowerCase()] = arr;
+        });
+        // Fallback: if txtJobMap omitted in fixture, derive from job metadata
+        if (Object.keys(txtJobMap).length === 0) {
+            const buckets = new Map();
+            jobList.forEach(m => {
+                if (!m.txt) return;
+                const low = String(m.txt).toLowerCase();
+                if (!buckets.has(low)) buckets.set(low, []);
+                buckets.get(low).push(m);
+            });
+            buckets.forEach((arr, low) => {
+                arr.sort((a, b) => {
+                    const sa = a.seq == null ? 999 : a.seq;
+                    const sb = b.seq == null ? 999 : b.seq;
+                    if (sa !== sb) return sa - sb;
+                    return a.name.localeCompare(b.name);
+                });
+                txtJobMap[low] = arr.map(x => x.name);
+            });
+        }
+
+        const nonTestSuiteTxts = {};
+        const rawNonTs = (rawDuration.nonTestSuiteTxts && typeof rawDuration.nonTestSuiteTxts === 'object')
+            ? rawDuration.nonTestSuiteTxts
+            : {};
+        Object.keys(rawNonTs).forEach(k => {
+            nonTestSuiteTxts[k.toLowerCase()] = String(rawNonTs[k]);
+        });
+
+        const compiledCache = new Map();
+        function getCompiledJob(jobName) {
+            if (compiledCache.has(jobName)) return compiledCache.get(jobName);
+            const meta = jobsByName.get(jobName);
+            if (!meta) return null;
+
+            const raw = meta._raw;
+            const caseMs = new Float64Array(caseCount).fill(-1);
+            const caseFlags = new Uint8Array(caseCount);
+            const suiteSetupMs = new Float64Array(suiteCount).fill(-1);
+            const suiteTdMs = new Float64Array(suiteCount).fill(-1);
+
+            const cArr = Array.isArray(raw.c) ? raw.c : [];
+            for (let i = 0; i + 1 < cArr.length; i += 2) {
+                const idx = cArr[i];
+                const ms = cArr[i + 1];
+                if (typeof idx === 'number' && idx >= 0 && idx < caseCount && typeof ms === 'number' && ms >= 0) {
+                    caseMs[idx] = ms;
+                }
+            }
+            if (Array.isArray(raw.ff)) {
+                for (let i = 0; i < raw.ff.length; i++) {
+                    const idx = raw.ff[i];
+                    if (typeof idx === 'number' && idx >= 0 && idx < caseCount) caseFlags[idx] = 1;
+                }
+            }
+            if (Array.isArray(raw.sz)) {
+                for (let i = 0; i < raw.sz.length; i++) {
+                    const idx = raw.sz[i];
+                    if (typeof idx === 'number' && idx >= 0 && idx < caseCount) caseFlags[idx] = 2;
+                }
+            }
+            if (Array.isArray(raw.s)) {
+                for (let i = 0; i < raw.s.length; i++) {
+                    const row = raw.s[i];
+                    if (!Array.isArray(row) || row.length < 3) continue;
+                    const sidx = row[0];
+                    if (typeof sidx !== 'number' || sidx < 0 || sidx >= suiteCount) continue;
+                    if (typeof row[1] === 'number' && row[1] >= 0) suiteSetupMs[sidx] = row[1];
+                    if (typeof row[2] === 'number' && row[2] >= 0) suiteTdMs[sidx] = row[2];
+                }
+            }
+
+            const rootArr = Array.isArray(raw.root) ? raw.root : [null, null];
+            const rootDefaultMs = (typeof rootArr[0] === 'number' && rootArr[0] >= 0)
+                ? rootArr[0]
+                : (suiteCount > 0 && suiteSetupMs[0] >= 0 ? suiteSetupMs[0] : null);
+            const rootFtpFalseMs = (typeof rootArr[1] === 'number' && rootArr[1] >= 0)
+                ? rootArr[1]
+                : null;
+
+            const compiled = {
+                meta,
+                caseMs,
+                caseFlags,
+                suiteSetupMs,
+                suiteTdMs,
+                rootDefaultMs,
+                rootFtpFalseMs
+            };
+            compiledCache.set(jobName, compiled);
+            return compiled;
+        }
+
+        const defJob = (rawDuration.defaultJob && jobsByName.has(rawDuration.defaultJob))
+            ? rawDuration.defaultJob
+            : jobList[0].name;
+
+        return {
+            generated: rawDuration.generated || '',
+            sourceApi: rawDuration.sourceApi || '',
+            snapshotRef: snapRef,
+            currentSnapshotGenerated: suiteModel ? (suiteModel.generated || '') : '',
+            staleMismatch,
+            caseCount,
+            suiteCount,
+            defaultJob: defJob,
+            jobList,
+            jobsByName,
+            txtJobMap,
+            nonTestSuiteTxts,
+            getCompiledJob
+        };
+    }
+
+    function _electSuggestedJob(matchedCases, durationModel, currentJobName, curCoveragePct, lowThreshold) {
+        let best = null;
+        for (let j = 0; j < durationModel.jobList.length; j++) {
+            const candMeta = durationModel.jobList[j];
+            if (candMeta.name === currentJobName) continue;
+            const comp = durationModel.getCompiledJob(candMeta.name);
+            if (!comp) continue;
+            let hit = 0;
+            let sz = 0;
+            for (let i = 0; i < matchedCases.length; i++) {
+                const cidx = matchedCases[i].caseIdx;
+                if (cidx >= 0 && cidx < comp.caseMs.length && comp.caseMs[cidx] >= 0) {
+                    hit += 1;
+                    if (comp.caseFlags[cidx] === 2) sz += 1;
+                }
+            }
+            if (hit === 0) continue;
+            const cov = hit / matchedCases.length;
+            if (curCoveragePct > 0 && cov < Math.max(lowThreshold, curCoveragePct + 0.25)) {
+                continue;
+            }
+            const cand = {
+                jobName: candMeta.name,
+                matchedCaseCount: hit,
+                totalCases: matchedCases.length,
+                coveragePct: cov,
+                hasRootSetup: candMeta.hasRootDefault || candMeta.hasRootFtpFalse,
+                skipZeroCount: sz
+            };
+            if (!best) {
+                best = cand;
+                continue;
+            }
+            if (cand.matchedCaseCount !== best.matchedCaseCount) {
+                if (cand.matchedCaseCount > best.matchedCaseCount) best = cand;
+                continue;
+            }
+            if (cand.hasRootSetup !== best.hasRootSetup) {
+                if (cand.hasRootSetup) best = cand;
+                continue;
+            }
+            if (cand.skipZeroCount !== best.skipZeroCount) {
+                if (cand.skipZeroCount < best.skipZeroCount) best = cand;
+                continue;
+            }
+            const candIsDef = cand.jobName === durationModel.defaultJob;
+            const bestIsDef = best.jobName === durationModel.defaultJob;
+            if (candIsDef !== bestIsDef) {
+                if (candIsDef) best = cand;
+                continue;
+            }
+            if (cand.jobName.localeCompare(best.jobName) < 0) best = cand;
+        }
+        return best;
+    }
+
+    /**
+     * Atomic P runtime estimation for a given RFEngine.evaluateRules() result (Section 20.3.3).
+     */
+    function estimateDuration(evalResult, durationModel, opts) {
+        if (!durationModel || !durationModel.jobList || durationModel.jobList.length === 0) {
+            return { status: 'unavailable' };
+        }
+        if (durationModel.staleMismatch) {
+            return {
+                status: 'stale',
+                baselineSnapshotGenerated: (durationModel.snapshotRef && durationModel.snapshotRef.generated) || '',
+                currentSnapshotGenerated: durationModel.currentSnapshotGenerated || ''
+            };
+        }
+
+        const options = opts || {};
+        const reqJob = options.jobName;
+        const jobName = (reqJob && durationModel.jobsByName.has(reqJob))
+            ? reqJob
+            : (durationModel.jobsByName.has(durationModel.defaultJob)
+                ? durationModel.defaultJob
+                : durationModel.jobList[0].name);
+        const comp = durationModel.getCompiledJob(jobName);
+        if (!comp) return { status: 'unavailable' };
+
+        const includeUpgrade = options.includeUpgrade !== false;
+        const lowThreshold = typeof options.lowCoverageThreshold === 'number'
+            ? options.lowCoverageThreshold
+            : 0.5;
+
+        if (!evalResult || !Array.isArray(evalResult.matchedCases) || evalResult.matchedCases.length === 0) {
+            return {
+                status: 'empty',
+                jobName,
+                jobMeta: comp.meta,
+                totalCases: 0
+            };
+        }
+
+        const matchedCases = evalResult.matchedCases;
+        const totalCases = matchedCases.length;
+        const visitedSuites = new Uint8Array(durationModel.suiteCount);
+
+        let matchedCaseCount = 0;
+        let missingCaseCount = 0;
+        let caseMs = 0;
+        let skipZeroCount = 0;
+        let failFallbackCount = 0;
+
+        for (let i = 0; i < totalCases; i++) {
+            const c = matchedCases[i];
+            const ancs = c.ancestorSuiteIdxs;
+            if (Array.isArray(ancs)) {
+                for (let k = 0; k < ancs.length; k++) {
+                    const sid = ancs[k];
+                    if (sid >= 0 && sid < visitedSuites.length) visitedSuites[sid] = 1;
+                }
+            }
+            const cidx = c.caseIdx;
+            const ms = (typeof cidx === 'number' && cidx >= 0 && cidx < comp.caseMs.length)
+                ? comp.caseMs[cidx]
+                : -1;
+            if (ms >= 0) {
+                matchedCaseCount += 1;
+                caseMs += ms;
+                const fl = comp.caseFlags[cidx];
+                if (fl === 1) failFallbackCount += 1;
+                else if (fl === 2) skipZeroCount += 1;
+            } else {
+                missingCaseCount += 1;
+            }
+        }
+
+        // Guardrail D-20 #1: Never output root setup overhead when 0 cases matched
+        if (matchedCaseCount === 0) {
+            const suggestedJob = _electSuggestedJob(matchedCases, durationModel, jobName, 0, lowThreshold);
+            return {
+                status: 'no_coverage',
+                jobName,
+                jobMeta: comp.meta,
+                totalCases,
+                matchedCaseCount: 0,
+                missingCaseCount: totalCases,
+                coveragePct: 0,
+                totalMs: null,
+                suggestedJob
+            };
+        }
+
+        let rootSetupMs = null;
+        let effectiveIncludeUpgrade = null;
+        if (includeUpgrade) {
+            if (comp.rootDefaultMs !== null) {
+                rootSetupMs = comp.rootDefaultMs;
+                effectiveIncludeUpgrade = true;
+            } else if (comp.rootFtpFalseMs !== null) {
+                rootSetupMs = comp.rootFtpFalseMs;
+                effectiveIncludeUpgrade = false;
+            }
+        } else {
+            if (comp.rootFtpFalseMs !== null) {
+                rootSetupMs = comp.rootFtpFalseMs;
+                effectiveIncludeUpgrade = false;
+            } else if (comp.rootDefaultMs !== null) {
+                rootSetupMs = comp.rootDefaultMs;
+                effectiveIncludeUpgrade = true;
+            }
+        }
+        const hasRootSetup = rootSetupMs !== null;
+
+        let usedSuiteCount = 0;
+        let matchedSuiteCount = 0;
+        let rootTdMs = 0;
+        let nonRootOverheadMs = 0;
+
+        for (let sid = 0; sid < visitedSuites.length; sid++) {
+            if (!visitedSuites[sid]) continue;
+            usedSuiteCount += 1;
+            if (sid === 0) {
+                const td0 = comp.suiteTdMs[0];
+                if (td0 >= 0) rootTdMs = td0;
+                if (hasRootSetup || td0 >= 0) matchedSuiteCount += 1;
+            } else {
+                const st = comp.suiteSetupMs[sid];
+                const td = comp.suiteTdMs[sid];
+                if (st >= 0) nonRootOverheadMs += st;
+                if (td >= 0) nonRootOverheadMs += td;
+                if (st >= 0 || td >= 0) matchedSuiteCount += 1;
+            }
+        }
+
+        const overheadMs = (rootSetupMs !== null ? rootSetupMs : 0) + rootTdMs + nonRootOverheadMs;
+        const totalMs = caseMs + overheadMs;
+        const coveragePct = matchedCaseCount / totalCases;
+        const isLowerBound = missingCaseCount > 0 || !hasRootSetup;
+
+        let status = 'complete';
+        let suggestedJob = null;
+        if (coveragePct < lowThreshold) {
+            status = 'low_coverage';
+            suggestedJob = _electSuggestedJob(matchedCases, durationModel, jobName, coveragePct, lowThreshold);
+        } else if (isLowerBound) {
+            status = 'partial';
+        }
+
+        return {
+            status,
+            jobName,
+            jobMeta: comp.meta,
+            totalCases,
+            matchedCaseCount,
+            missingCaseCount,
+            coveragePct,
+            usedSuiteCount,
+            matchedSuiteCount,
+            caseMs,
+            rootSetupMs,
+            rootTdMs,
+            nonRootOverheadMs,
+            overheadMs,
+            totalMs,
+            hasRootSetup,
+            effectiveIncludeUpgrade,
+            skipZeroCount,
+            failFallbackCount,
+            isLowerBound,
+            suggestedJob
+        };
+    }
+
+    /**
+     * Per-environment-file runtime estimation for txt-generator.html (Section 20.3.4).
+     */
+    function estimateForTxtFiles(evalResult, durationModel, fileNames, opts) {
+        if (!Array.isArray(fileNames) || !durationModel) return [];
+        const options = opts || {};
+
+        return fileNames.map(fileName => {
+            const lower = String(fileName || '').trim().toLowerCase();
+            const mappedJobs = durationModel.txtJobMap[lower];
+            if (Array.isArray(mappedJobs) && mappedJobs.length > 0) {
+                const alternatives = mappedJobs.map(jn => ({
+                    jobName: jn,
+                    estimate: estimateDuration(evalResult, durationModel, Object.assign({}, options, { jobName: jn }))
+                }));
+                let picked = alternatives[0];
+                for (let i = 1; i < alternatives.length; i++) {
+                    const cand = alternatives[i];
+                    const curHit = picked.estimate.matchedCaseCount || 0;
+                    const candHit = cand.estimate.matchedCaseCount || 0;
+                    if (candHit > curHit) picked = cand;
+                }
+                return {
+                    fileName,
+                    kind: 'test_suite',
+                    jobName: picked.jobName,
+                    estimate: picked.estimate,
+                    alternatives
+                };
+            }
+
+            const nonTsFw = durationModel.nonTestSuiteTxts[lower];
+            if (nonTsFw) {
+                const label = nonTsFw === 'sanity_v8' ? 'Sanity_V8' : nonTsFw;
+                return {
+                    fileName,
+                    kind: 'non_test_suite',
+                    framework: nonTsFw,
+                    label
+                };
+            }
+
+            return {
+                fileName,
+                kind: 'unmapped'
+            };
+        });
+    }
+
     return {
         DEFAULT_TAXONOMY,
         normalizeRF,
@@ -869,6 +1448,7 @@
         classifyTag,
         extractOwnerDisplay,
         canonicalOwnerKey,
+        computeTreeHash,
         buildModel,
         parseCustomArgLine,
         evaluateRules,
@@ -878,6 +1458,10 @@
         normalizeConfig,
         diffArgs,
         searchTags,
-        parseArgList
+        parseArgList,
+        formatDuration,
+        compileDurationModel,
+        estimateDuration,
+        estimateForTxtFiles
     };
 });
