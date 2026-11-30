@@ -1,0 +1,167 @@
+// Automated Test Tag Selector - 109 定时同步测试套件快照 Pipeline
+// 用途：每天凌晨 2 点自动（或随时手动 Build Now）同步 SVN test_suite，
+//       生成最新 Suite Tag 快照（可选联动更新运行耗时基准）并原子发布到线上目录。
+//
+// 接入方式（二选一）：
+//   方式 A（最省事）：在 Jenkins 新建 Pipeline 任务 -> Definition 选 "Pipeline script" -> 直接复制本文件内容粘贴保存。
+//   方式 B（SCM 托管）：Definition 选 "Pipeline script from SCM" -> 指向 TagSelector 仓库，Script Path 填 deploy/Jenkinsfile.sync-tags。
+
+pipeline {
+    agent any
+
+    triggers {
+        // 每天凌晨 02:00 自动执行一次
+        cron('0 2 * * *')
+    }
+
+    options {
+        disableConcurrentBuilds()
+        timeout(time: 10, unit: 'MINUTES')
+        buildDiscarder(logRotator(numToKeepStr: '30'))
+    }
+
+    parameters {
+        string(
+            name: 'REPO_DIR',
+            defaultValue: '/home/enm/TagSelector',
+            description: 'TagSelector 仓库在 109 上的本地路径'
+        )
+        string(
+            name: 'SUITE_DIR',
+            defaultValue: '/home/enm/NPTI_CLI/Case/test_suite',
+            description: 'Robot Framework test_suite SVN 目录'
+        )
+        string(
+            name: 'WEB_DIR',
+            defaultValue: '/home/enm/NPTI_CLI/tools/web',
+            description: '线上前端静态发布目录（将原子更新 data/suite-tags.{json,js}、suite-tag-tree.html 及耗时基准）'
+        )
+        string(
+            name: 'PYTHON_BIN',
+            defaultValue: '/usr/bin/python3',
+            description: '已安装 robotframework 的 Python 路径'
+        )
+        booleanParam(
+            name: 'SKIP_SVN_UP',
+            defaultValue: false,
+            description: '勾选后跳过 svn update，直接基于当前本地文件重新生成快照'
+        )
+        booleanParam(
+            name: 'RUN_VERIFY',
+            defaultValue: false,
+            description: '勾选后追加 RF 运行时逐用例校验 effective_tags（耗时略长）'
+        )
+        booleanParam(
+            name: 'SYNC_DURATION',
+            defaultValue: true,
+            description: '联动采集 rf-insight 原子耗时基准（与本次新快照 treeHash 对齐；失败时保留旧文件并标 UNSTABLE）'
+        )
+        string(
+            name: 'DURATION_API_BASE',
+            defaultValue: 'http://10.91.90.27:18080/api/live/atom-baseline',
+            description: 'rf-insight atom-baseline 接口地址（仅 SYNC_DURATION=true 时生效）'
+        )
+    }
+
+    stages {
+        stage('环境检查与 SVN 更新') {
+            steps {
+                sh '''#!/bin/bash
+set -euo pipefail
+
+echo "执行用户: $(whoami)"
+echo "TagSelector 目录: ${REPO_DIR}"
+echo "Suite 目录:       ${SUITE_DIR}"
+echo "发布目录:         ${WEB_DIR}"
+
+test -f "${REPO_DIR}/deploy/sync-suite-tags.sh"
+test -d "${SUITE_DIR}"
+"${PYTHON_BIN}" -c "import robot; print('Robot Framework:', robot.__version__)"
+
+if [ "${SKIP_SVN_UP}" != "true" ]; then
+    REV_BEFORE="$(svn info "${SUITE_DIR}" 2>/dev/null | awk -F': ' '/^Revision:/{print $2}' || true)"
+    echo "SVN 更新前版本: ${REV_BEFORE:-unknown}"
+    svn update --non-interactive "${SUITE_DIR}"
+    REV_AFTER="$(svn info "${SUITE_DIR}" 2>/dev/null | awk -F': ' '/^Revision:/{print $2}' || true)"
+    echo "SVN 更新后版本: ${REV_AFTER:-unknown}"
+else
+    echo "已跳过 svn update (SKIP_SVN_UP=true)"
+fi
+'''
+            }
+        }
+
+        stage('生成并原子发布 Tag 快照') {
+            steps {
+                script {
+                    def rc = sh(returnStatus: true, script: '''#!/bin/bash
+set -euo pipefail
+
+SKIP_SVN_UP=true \
+SUITE_DIR="${SUITE_DIR}" \
+WEB_DIR="${WEB_DIR}" \
+PYTHON_BIN="${PYTHON_BIN}" \
+RUN_VERIFY="${RUN_VERIFY}" \
+SYNC_DURATION="${SYNC_DURATION}" \
+DURATION_API_BASE="${DURATION_API_BASE}" \
+bash "${REPO_DIR}/deploy/sync-suite-tags.sh"
+''')
+                    if (rc == 2) {
+                        currentBuild.result = 'UNSTABLE'
+                        echo '[WARN] Suite Tag 快照已发布，但耗时基准更新失败（已保留线上旧耗时文件），本次构建标为 UNSTABLE。'
+                    } else if (rc != 0) {
+                        error("快照同步失败，退出码: ${rc}")
+                    }
+                }
+            }
+        }
+
+        stage('校验线上产物') {
+            steps {
+                sh '''#!/bin/bash
+set -euo pipefail
+
+"${PYTHON_BIN}" - "${WEB_DIR}/data/suite-tags.json" "${WEB_DIR}/data/duration-baseline.json" <<'PYEOF'
+import json, os, sys
+
+tags_path, dur_path = sys.argv[1], sys.argv[2]
+with open(tags_path, "r", encoding="utf-8") as f:
+    data = json.load(f)
+
+print(f"线上快照文件: {tags_path} ({os.path.getsize(tags_path):,} bytes)")
+print(f"快照时间:     {data.get('generated')}")
+print(f"顶层 Suite 数: {len(data.get('t', []))}")
+
+if os.path.isfile(dur_path):
+    with open(dur_path, "r", encoding="utf-8") as f:
+        dur = json.load(f)
+    jobs = dur.get("jobs") or {}
+    ref = dur.get("snapshotRef") or {}
+    print(f"耗时基准文件: {dur_path} ({os.path.getsize(dur_path):,} bytes)")
+    print(f"耗时基准时间: {dur.get('generated')} | 有效 job={len(jobs)} | treeHash={ref.get('treeHash')}")
+PYEOF
+
+# 若本机 5000 端口 API 正在运行，顺便做一次非阻塞健康探测
+if command -v curl >/dev/null 2>&1; then
+    curl -fsS --max-time 3 http://127.0.0.1:5000/jenkins/109/api/status >/dev/null \
+        && echo "[OK] 本地 API 服务 (127.0.0.1:5000) 在线" \
+        || echo "[INFO] 未探测到 127.0.0.1:5000 API 服务（不影响静态快照发布）"
+fi
+'''
+            }
+        }
+    }
+
+    post {
+        success {
+            echo "TagSelector Suite Tag 快照同步成功！"
+        }
+        unstable {
+            echo "TagSelector Suite Tag 快照已更新，但运行耗时基准拉取失败（保留旧文件），请检查 rf-insight 服务。"
+        }
+        failure {
+            echo "TagSelector Suite Tag 快照同步失败，请查看 Console Output；线上旧快照未被覆写。"
+            // 如需接入团队现有的共享库通知（例如 postAction），可在此处调用
+        }
+    }
+}

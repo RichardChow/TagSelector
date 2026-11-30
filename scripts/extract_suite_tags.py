@@ -14,19 +14,16 @@
 robot:* 保留 tag（如 robot:recursive-continue-on-failure）一律排除。
 
 用法：
-    python scripts/extract_suite_tags.py [--suite-dir DIR] [--out-dir DIR]
+    python scripts/extract_suite_tags.py [--suite-dir DIR] [--out-dir DIR] [--no-xlsx]
 
-依赖：robotframework、openpyxl
-输出：<out-dir>/test_suite_tags.json（主数据）、test_suite_tags.xlsx（人工查看）
+依赖：robotframework（仅导出 .xlsx 时需要 openpyxl）
+输出：<out-dir>/test_suite_tags.json（主数据）、test_suite_tags.xlsx（人工查看，可由 --no-xlsx 跳过）
 """
 import argparse
 import json
 import os
 from datetime import datetime
 
-from openpyxl import Workbook
-from openpyxl.styles import Alignment, Font, PatternFill
-from openpyxl.utils import get_column_letter
 from robot.parsing import get_model
 from robot.parsing.model.blocks import TestCase
 
@@ -119,7 +116,7 @@ def build_suite(name, dir_path, inherited):
     for entry in sorted(os.listdir(dir_path), key=str.lower):
         full = os.path.join(dir_path, entry)
         if os.path.isdir(full):
-            if entry in EXCLUDE_DIRS or entry.startswith("__pycache__"):
+            if entry in EXCLUDE_DIRS or entry.startswith(".") or entry.startswith("__pycache__"):
                 continue
             sub_suites.append(build_suite(entry, full, eff))
         elif entry.lower().endswith(".robot") and entry.lower() != "__init__.robot":
@@ -134,7 +131,7 @@ def build_tree():
     for entry in sorted(os.listdir(ROOT), key=str.lower):
         full = os.path.join(ROOT, entry)
         if os.path.isdir(full):
-            if entry in EXCLUDE_DIRS or entry.startswith("__pycache__"):
+            if entry in EXCLUDE_DIRS or entry.startswith(".") or entry.startswith("__pycache__"):
                 continue
             suites.append(build_suite(entry, full, root_tags))
         elif entry.lower().endswith(".robot") and entry.lower() != "__init__.robot":
@@ -161,6 +158,10 @@ def write_json(tree):
 
 
 def write_xlsx(tree):
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
     wb = Workbook()
     hdr_font = Font(bold=True, color="FFFFFF")
     hdr_fill = PatternFill("solid", fgColor="4472C4")
@@ -263,6 +264,7 @@ def main():
     parser = argparse.ArgumentParser(description="导出测试套件目录的结构与 tag")
     parser.add_argument("--suite-dir", default=DEFAULT_SUITE_DIR, help="测试套件目录")
     parser.add_argument("--out-dir", default=DEFAULT_OUT_DIR, help="输出目录")
+    parser.add_argument("--no-xlsx", action="store_true", help="跳过生成 Excel，仅输出 JSON（无 openpyxl 依赖）")
     args = parser.parse_args()
     ROOT = os.path.abspath(args.suite_dir)
     OUT_DIR = os.path.abspath(args.out_dir)
@@ -273,7 +275,8 @@ def main():
     tree = build_tree()
     tree["meta"] = {"source_root": ROOT, "generated": datetime.now().isoformat(timespec="seconds")}
     json_path = write_json(tree)
-    write_xlsx(tree)
+    if not args.no_xlsx:
+        write_xlsx(tree)
 
     n_sub = n_file_tag = n_case = n_case_tag = 0
     n_file = len(tree["root_test_files"])

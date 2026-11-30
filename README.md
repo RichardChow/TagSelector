@@ -11,8 +11,8 @@
 
 | 页面 | 左栏 | 中栏 | 右栏 | 离线可用 |
 |---|---|---|---|---|
-| [`tag-selector.html`](tag-selector.html) | 已保存配置（置顶 / 最近 / 搜索 / 改名 / 记录 / 管理导入导出） | 四层 RF 套件树 + 底部悬浮规则编辑框（`include`/`exclude` 模式切换、团队共享快捷预设编辑 `✎`、批量粘贴、常用参数组、456 个 Tag 前缀族补全） | 命令产出（`TXT args` / `RF CLI`）+ 命中明细定位 | 是（支持 `file://` 与 HTTP） |
-| [`txt-generator.html`](txt-generator.html) | 配置多选（含选择器带入草稿、6 种排序、分页、置顶） | 部署参数表单 + 合并 RF `args`（来源标识与指路）+ 团队共享环境文件选择与「编辑列表」+ 底部临时参数框（共享常用参数组增删查用） | YAML `.txt` 实时预览 + 服务器保存 / 本地下载 | 是（内置默认 / 缓存离线可用） |
+| [`tag-selector.html`](tag-selector.html) | 已保存配置（置顶 / 最近 / 搜索 / 改名 / 记录 / 管理导入导出） | 四层 RF 套件树 + 底部悬浮规则编辑框（`include`/`exclude` 模式切换、团队共享快捷预设编辑 `✎`、批量粘贴、常用参数组、456 个 Tag 前缀族补全、轻量耗时提示） | 命令产出（`TXT args` / `RF CLI`）+ 预估运行耗时卡片（多 `test_suite` 测试床切换、含升级开关、分层耗时明细）+ 命中明细定位 | 是（支持 `file://` 与 HTTP） |
+| [`txt-generator.html`](txt-generator.html) | 配置多选（含选择器带入草稿、6 种排序、分页、置顶） | 部署参数表单 + 合并 RF `args`（来源标识与指路）+ 团队共享环境文件选择与「编辑列表」+ 底部临时参数框（共享常用参数组增删查用） | YAML `.txt` 实时预览 + 按目标环境预估耗时 + 服务器保存 / 本地下载 | 是（内置默认 / 缓存离线可用） |
 | [`suite-tag-tree.html`](suite-tag-tree.html) | 页面切换 + 结构说明 + 快照统计 | 只读四层套件树（完整展示每层自身 Tag） | 无 | 是（单文件自包含） |
 
 ---
@@ -27,9 +27,10 @@
    - **Team 分组**：`data1`、`data2` —— 顶部一级 Tab 快速筛选。
    - **大套件级 Tag**：`*_all` 独立高亮；**Feature Tag** 全部完整展示（含新旧并存与跨 Suite 横向 Tag，点击如 `lag` 时提供「全局 vs 限定当前模块」二选一）。
    - **`debug`（不跑标记）**：树内醒目标出（不跑），实时命中统计自动按测试流程扣除 `debug` 用例（无需在输出中重复生成 `--exclude debug`）；`VDP_CI` 保留快捷入口；`sanity`/`sanity1`/`ci_night2`/`my_test`/`fufu`/`pass`/`fail`/`ai_suite` 默认隐藏，可通过「显示临时/弱化标签」按需查看。
-3. **完整 Robot Framework 参数支持与实时试跑模拟**
+3. **完整 Robot Framework 参数支持与实时试跑模拟 + 运行时间预估**
    - 完整支持 `--include`、`--exclude`、`--suite`、`--test`、`AND`/`OR`/`NOT`、通配符 `*`/`?` 及任意透传 RF 参数。
    - 严格按 RF 继承与归一化规则（忽略大小写/空格/下划线）实时估算命中 Suite/文件/Case 数，可查看命中明细，并自动预警 **0 命中** 及 **`--suite` 与 `--include` 取交集**风险。
+   - 基于 `rf-insight` Atomic P 原子耗时基准（`data/duration-baseline.{json,js}`，未采集前默认为空占位符、界面无感隐藏），支持在全部有效 `test_suite` 测试床之间纯内存即时切换、区分「含升级 / 不含升级」Root 初始化开销、对 0 覆盖 / 低覆盖自动提示推荐测试床，并在 `txt-generator.html` 按所选 `.txt` 环境逐行展示预计耗时（自动识别 `Sanity_V8` / `legacy` 非 `test_suite` 框架与自定义未映射文件）。
 4. **共享配置、常用参数组、团队默认设置与下游联动**
    - 保留配置保存、活跃编辑状态、变更 Diff 对比、修改历史时间线、置顶、导入/导出、HTTP 环境三层剪贴板降级复制。
    - 支持编辑框等宽 `include` / `exclude` 模式切换（`Alt+X`）、多行 / 逗号 / YAML 列表批量粘贴，以及后端原子持久化的团队共享**常用参数组**（`snippets.json`，两页均可一键应用，txt 生成页可保存与删除）。
@@ -57,14 +58,18 @@
 ├── script.js                # 标签选择器主逻辑
 ├── config-generator.js      # TXT 生成器主逻辑
 ├── data/
-│   ├── suite-tags.json      # 压缩版套件快照（供 HTTP / API 加载）
-│   └── suite-tags.js        # 压缩版快照 JS 包装（供 file:// 离线加载）
+│   ├── suite-tags.json        # 压缩版套件快照（供 HTTP / API 加载）
+│   ├── suite-tags.js          # 压缩版快照 JS 包装（供 file:// 离线加载）
+│   ├── duration-baseline.json # 运行耗时基准紧凑包（仓库默认空占位符，采集后覆盖）
+│   └── duration-baseline.js   # 运行耗时基准 JS 包装（供 file:// 离线加载）
 ├── scripts/
 │   ├── extract_suite_tags.py  # 用 robot.parsing 扫描 test_suite 导出 JSON/XLSX
 │   ├── verify_suite_tags.py   # 用 RF 运行时逐用例校验 effective_tags
-│   ├── build_suite_tag_tree.py# 生成 suite-tag-tree.html 与 data/suite-tags.*
-│   ├── dev_local.py           # 本地单进程同源开发服务（前端 + 隔离版 API）
-│   └── check_frontend.js      # 前端语法、DOM、样式变量与引擎回归自检脚本
+│   ├── build_suite_tag_tree.py         # 生成 suite-tag-tree.html 与 data/suite-tags.*
+│   ├── fetch_duration_baseline.py      # 从 rf-insight 拉取各 test_suite 测试床原子耗时基准
+│   ├── test_fetch_duration_baseline.py # 耗时基准采集脚本离线单元测试（F1–F6）
+│   ├── dev_local.py                    # 本地单进程同源开发服务（前端 + 隔离版 API）
+│   └── check_frontend.js               # 前端语法、DOM、样式变量与引擎回归自检脚本（A1–A20）
 ├── dev_local.bat              # Windows 本地一键启动入口（双击即可脱离 109 验证）
 ├── server/
 │   ├── api_server.py        # Flask 共享配置与文件保存 API
@@ -73,27 +78,34 @@
 │   ├── requirements.txt     # Python 依赖
 │   └── test_api_local.py    # 本地接口与安全测试脚本
 ├── deploy/
-│   ├── deploy-to-jenkins.sh # Jenkins userContent 部署脚本
-│   └── jenkins-deploy.yml   # Jenkins Pipeline 配置
+│   ├── deploy-to-jenkins.sh  # 前端全量静态文件发布脚本
+│   ├── jenkins-deploy.yml    # 前端全量发布 Jenkins Pipeline
+│   ├── sync-suite-tags.sh    # 109 SVN 更新 + Suite Tag 快照原子同步脚本
+│   └── Jenkinsfile.sync-tags # 109 每日定时同步快照 Jenkins Pipeline
 └── docs/
-    ├── DESIGN_SYSTEM.md     # Composer 工作台界面设计与实现规范
-    ├── DEPLOYMENT.md        # 服务部署、环境变量与 Linux CIFS 挂载指南
-    └── RF_TAG_RULES.md      # Tag 分类规范、RF 匹配语义与配置数据结构说明
+    ├── DESIGN_SYSTEM.md        # Composer 工作台界面设计与实现规范
+    ├── DEPLOYMENT.md           # 服务部署、环境变量与 Linux CIFS 挂载指南
+    ├── ZCODE_DEPLOY_RUNBOOK.md # 109 生产安全部署指令（含红线边界、预演、备份与回滚）
+    └── RF_TAG_RULES.md         # Tag 分类规范、RF 匹配语义与配置数据结构说明
 ```
 
 ---
 
-## 更新测试套件快照
+## 更新测试套件快照与运行耗时基准
 
-当自动化仓库 `Case/test_suite` 有用例或 Tag 变动时，执行以下三步即可同步所有页面数据：
+当自动化仓库 `Case/test_suite` 有用例或 Tag 变动时，执行以下步即可同步所有页面数据（办公网可一并刷新 `rf-insight` 耗时基准）：
 
 ```bash
 python scripts/extract_suite_tags.py      # 扫描 ../../Case/test_suite（可用 --suite-dir 指定）
 python scripts/verify_suite_tags.py       # 可选：用 RF 运行时逐个 test case 核对一致性
 python scripts/build_suite_tag_tree.py    # 同步更新 suite-tag-tree.html 与 data/suite-tags.{json,js}
+python scripts/fetch_duration_baseline.py \
+  --suite-dir ../../Case/test_suite \
+  --api-base http://10.91.90.27:18080/api/live/atom-baseline \
+  --keep-on-error                         # 可选（办公网）：拉取耗时基准生成 data/duration-baseline.{json,js}
 ```
 
-> 依赖：`robotframework`、`openpyxl`。
+> 依赖：`robotframework`、`openpyxl`（`fetch_duration_baseline.py` 仅需标准库 + `robotframework`）。
 
 ---
 
@@ -114,7 +126,7 @@ pip install -r requirements.txt
 python start_server.py
 ```
 
-本地隔离环境测试（含常用参数组 `B1`–`B10`、团队默认设置乐观锁与校验 `C1`–`C9`）：
+本地隔离环境测试（含常用参数组 `B1`–`B10`、团队默认设置乐观锁与校验 `C1`–`C9`、耗时兜底接口 `D1`–`D3`）：
 
 ```bash
 python -m venv server/venv
@@ -122,4 +134,4 @@ server/venv/Scripts/python -m pip install -r server/requirements.txt -r server/t
 server/venv/Scripts/python server/test_api_local.py --base-url http://localhost:5000/jenkins/109/api --yes
 ```
 
-详细部署、环境变量覆盖（`HOST`、`PORT`、`CORS_ORIGINS`、`SAVE_SERVER_PATH`、`SUITE_TAGS_FILE`）与 Linux 共享盘挂载见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)；Tag 分类规则与 v2 配置协议见 [docs/RF_TAG_RULES.md](docs/RF_TAG_RULES.md)。
+详细部署、环境变量覆盖（`HOST`、`PORT`、`CORS_ORIGINS`、`SAVE_SERVER_PATH`、`SUITE_TAGS_FILE`、`DURATION_BASELINE_FILE`）与 Linux 共享盘挂载见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)；Tag 分类规则与 v2 配置协议见 [docs/RF_TAG_RULES.md](docs/RF_TAG_RULES.md)。

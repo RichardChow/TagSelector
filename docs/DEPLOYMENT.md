@@ -9,7 +9,7 @@
 - **前端静态资源**：部署在 Jenkins `userContent`（或任意 Web 服务器，亦可直接双击本地 `tag-selector.html` / `suite-tag-tree.html` 使用）。
 - **Python Flask API**（`server/api_server.py`，默认端口 `5000`）：
   - 提供团队共享的 `configs.json`、`pinned_configs.json`、`snippets.json`（常用参数组，按条增删）、`settings.json`（团队默认设置：快捷预设与环境文件列表，按板块乐观锁更新并保留最近 30 条修改历史）持久化（内置线程锁 `FILE_LOCK` + 临时文件原子写）。
-  - 提供 `/jenkins/109/api/suiteTags` 快照读取接口。
+  - 提供 `/jenkins/109/api/suiteTags` 快照读取接口与 `/jenkins/109/api/durationBaseline` 运行耗时基准只读兜底接口。
   - 提供 `/jenkins/109/api/saveFile` 将生成的 `.txt` 写入 V&V 共享目录（内置文件名白名单与路径穿越防护，权限不足时自动降级到本地 `server/data/generated_configs/`）。
   - 提供 `/jenkins/109/api/backup` 跨平台数据备份（备份 `current_data`、`configs`、`pinned_configs`、`snippets`、`settings` 至 `server/data/backups/`）。
 
@@ -42,6 +42,7 @@ python start_server.py
 | `CORS_ORIGINS` | 内置内网与本地白名单 | 允许跨域的前端 Origin，逗号分隔 |
 | `DATA_DIR` | `server/data` | 配置与备份 JSON 存储目录 |
 | `SUITE_TAGS_FILE` | `<repo>/data/suite-tags.json` | `/suiteTags` 读取的快照文件路径 |
+| `DURATION_BASELINE_FILE` | `<repo>/data/duration-baseline.json` | `/durationBaseline` 读取的运行耗时基准文件路径 |
 | `SAVE_SERVER_PATH` | Linux: `/home/enm/S/Version to V&V/AT`<br>Windows: `\\netstore-ch\...\AT` | TXT 文件保存目标目录 |
 
 ### 前端 API 地址覆盖
@@ -55,8 +56,9 @@ python start_server.py
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| `GET` | `/jenkins/109/api/status` | 健康检查与文件状态 |
+| `GET` | `/jenkins/109/api/status` | 健康检查与文件状态（含 `suiteTagsExists`、`durationBaselineExists`、`snippetsExists`、`settingsExists`） |
 | `GET` | `/jenkins/109/api/suiteTags` | 获取最新 Suite Tag 压缩快照 |
+| `GET` | `/jenkins/109/api/durationBaseline` | 获取运行耗时基准紧凑包（只读兜底接口，文件缺失时返回 `404`） |
 | `GET` | `/jenkins/109/api/loadConfigs` | 加载共享配置列表 |
 | `POST` | `/jenkins/109/api/saveConfigs` | 保存共享配置列表（v1/v2 兼容） |
 | `GET` | `/jenkins/109/api/loadPinnedConfigs` | 加载置顶配置 ID |
@@ -128,7 +130,18 @@ WantedBy=multi-user.target
 - 页面：`tag-selector.html`、`txt-generator.html`、`suite-tag-tree.html`
 - 样式：`tokens.css`、`styles.css`、`config-generator.css`
 - 脚本：`config.js`、`rf-engine.js`、`api-client.js`、`ui-common.js`、`script.js`、`config-generator.js`
-- 数据：`data/suite-tags.json`、`data/suite-tags.js`
+- 数据：`data/suite-tags.json`、`data/suite-tags.js`、`data/duration-baseline.json`、`data/duration-baseline.js`（仓库初始自带空占位符；办公网采集后覆盖同名文件即可激活耗时估算）
+
+在办公网更新套件快照与耗时基准（依赖系统 Python + `robotframework`，零额外 pip 包）：
+
+```bash
+python scripts/extract_suite_tags.py --suite-dir /path/to/Case/test_suite
+python scripts/build_suite_tag_tree.py
+python scripts/fetch_duration_baseline.py \
+  --suite-dir /path/to/Case/test_suite \
+  --api-base http://10.91.90.27:18080/api/live/atom-baseline \
+  --keep-on-error
+```
 
 部署前可运行前端自检：
 
@@ -139,8 +152,39 @@ node scripts/check_frontend.js
 执行发布脚本：
 
 ```bash
+# 默认发布到 $JENKINS_HOME/userContent/test-selector
 bash deploy/deploy-to-jenkins.sh
+
+# 若 109 线上静态目录为 /home/enm/NPTI_CLI/tools/web：
+DEPLOY_DIR=/home/enm/NPTI_CLI/tools/web bash deploy/deploy-to-jenkins.sh
 ```
 
 或在 Jenkins Pipeline 中使用 [deploy/jenkins-deploy.yml](../deploy/jenkins-deploy.yml)。  
 如在非 HTTPS 的 `http://` 环境下点击复制遇到浏览器剪贴板限制，页面会自动依次尝试 `Clipboard API → execCommand → 手动复制弹窗`。
+
+---
+
+## 6. 109 定时同步测试套件快照（SVN + Jenkins Pipeline）
+
+当 `Case/test_suite` 有用例或 Tag 增删改时，使用 [deploy/sync-suite-tags.sh](../deploy/sync-suite-tags.sh) 与 [deploy/Jenkinsfile.sync-tags](../deploy/Jenkinsfile.sync-tags) 自动完成 `svn up → 解析提取（--no-xlsx，仅需 robotframework）→ 压缩生成 → 联动采集运行耗时基准（可选，失败保旧）→ 原子替换发布`：
+
+- **默认 109 参数**：
+  - 执行用户：`enm`
+  - 套件目录：`/home/enm/NPTI_CLI/Case/test_suite`
+  - 线上静态目录：`/home/enm/NPTI_CLI/tools/web`（原子更新 `data/suite-tags.{json,js}`、`suite-tag-tree.html`，以及 `data/duration-baseline.{json,js}`）
+  - Python：`/usr/bin/python3`（已含 Robot Framework 6.0.2，跳过 `.xlsx` 无需 `openpyxl`）
+  - 定时规则：每天凌晨 `02:00`（`0 2 * * *`），同时支持随时在 Jenkins 点击 `Build with Parameters` 手动触发
+- **手动命令行试跑**：
+  ```bash
+  bash /home/enm/TagSelector/deploy/sync-suite-tags.sh
+  # 如仅同步 Suite Tag、跳过耗时基准采集：
+  SYNC_DURATION=false bash /home/enm/TagSelector/deploy/sync-suite-tags.sh
+  ```
+- **API 兜底同源配置**：在 109 启动 `api_server.py` 时建议设置：
+  ```bash
+  export SUITE_TAGS_FILE=/home/enm/NPTI_CLI/tools/web/data/suite-tags.json
+  export DURATION_BASELINE_FILE=/home/enm/NPTI_CLI/tools/web/data/duration-baseline.json
+  ```
+  确保后端 `/jenkins/109/api/suiteTags`、`/jenkins/109/api/durationBaseline` 与前端静态文件读取同一份最新快照。
+
+> **109 生产无损上线手册（供 `zcode` 按阶段执行）**：完整红线边界、只读探勘、5001 影子预演、强制备份、切换验收与 10 秒回滚步骤见 [docs/ZCODE_DEPLOY_RUNBOOK.md](ZCODE_DEPLOY_RUNBOOK.md)。

@@ -29,7 +29,7 @@ DEFAULT_JSON = os.path.join(REPO_ROOT, "output", "test_suite_tags.json")
 
 def is_excluded(rel_path):
     parts = rel_path.split("/")
-    if any(p in EXCLUDE_DIRS or p.startswith("__pycache__") for p in parts[:-1]):
+    if any(p in EXCLUDE_DIRS or p.startswith(".") or p.startswith("__pycache__") for p in parts[:-1]):
         return True
     if len(parts) == 1 and parts[0].lower() in EXCLUDE_ROOT_FILES:
         return True
