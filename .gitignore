@@ -3,6 +3,8 @@ server/data/
 server/logs/
 server/venv/
 server/*.log
+server/*.pid
+server/.env
 __pycache__/
 *.pyc
 

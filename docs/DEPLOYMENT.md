@@ -19,10 +19,17 @@
 
 ### Linux / macOS
 ```bash
+# 生产后台常驻（推荐，支持 start / stop / restart / status / logs / backup）
+chmod +x server/api_ctl.sh
+bash server/api_ctl.sh start
+
+# 临时前台调试
 cd server
 chmod +x start_api.sh
 ./start_api.sh
 ```
+
+> 109 日常启停、`server/.env` 配置持久化、备份恢复与故障速查见 [docs/OPS_MANUAL.md](OPS_MANUAL.md)。
 
 ### Windows
 双击运行 `server/start_api.bat`，或在终端执行：

@@ -74,7 +74,8 @@
 ├── server/
 │   ├── api_server.py        # Flask 共享配置与文件保存 API
 │   ├── start_server.py      # 生产启动脚本
-│   ├── start_api.sh / .bat  # Linux / Windows 启动脚本
+│   ├── api_ctl.sh           # 109 Linux 后端一键启停/状态/日志/备份脚本
+│   ├── start_api.sh / .bat  # Linux / Windows 前台启动脚本
 │   ├── requirements.txt     # Python 依赖
 │   └── test_api_local.py    # 本地接口与安全测试脚本
 ├── deploy/
@@ -85,6 +86,7 @@
 └── docs/
     ├── DESIGN_SYSTEM.md        # Composer 工作台界面设计与实现规范
     ├── DEPLOYMENT.md           # 服务部署、环境变量与 Linux CIFS 挂载指南
+    ├── OPS_MANUAL.md           # 109 后端日常运维操作手册（启停、日志、备份与排障）
     ├── ZCODE_DEPLOY_RUNBOOK.md # 109 生产安全部署指令（含红线边界、预演、备份与回滚）
     └── RF_TAG_RULES.md         # Tag 分类规范、RF 匹配语义与配置数据结构说明
 ```
