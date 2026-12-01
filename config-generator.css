@@ -284,17 +284,103 @@
   justify-content: space-between;
   gap: 8px;
 }
+.txt-duration-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
 .txt-duration-title {
   font-size: var(--fs-xs);
   font-weight: 600;
   color: var(--ink-2);
 }
+.txt-duration-help-btn {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--ink-3);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.txt-duration-help-btn:hover,
+.txt-duration-help-btn[aria-expanded="true"] {
+  border-color: var(--ink-2);
+  color: var(--ink-1);
+}
+.txt-duration-help-note {
+  padding: 6px 8px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-canvas);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-base);
+  color: var(--ink-2);
+}
 .txt-duration-list {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  max-height: 180px;
+  gap: 6px;
+  max-height: 240px;
   overflow-y: auto;
+}
+.txt-duration-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.txt-duration-group-head {
+  width: 100%;
+  padding: 2px 4px;
+  margin: 0 -4px;
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  font-family: inherit;
+  font-size: var(--fs-xs);
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+  transition: background var(--dur-fast) var(--ease);
+}
+.txt-duration-group-head:hover {
+  background: var(--bg-hover);
+}
+.txt-duration-group-meta {
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+.txt-duration-subrows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-left: 12px;
+  border-left: 1px solid var(--border-hairline);
+  margin-left: 4px;
+}
+.txt-duration-subrow {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--fs-xs);
+  padding: 1px 0;
+}
+.txt-duration-subrow .txt-duration-job {
+  color: var(--ink-2);
 }
 .txt-duration-row {
   display: flex;

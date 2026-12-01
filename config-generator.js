@@ -13,6 +13,7 @@
 
     const HANDOFF_SESSION_KEY = 'ts.handoff.toTxt';
     const DURATION_UPGRADE_KEY = 'ts.duration.includeUpgrade';
+    const RECENT_COLLAPSED_KEY = 'ts.recentCollapsed';
 
     function deepClone(obj) {
         return JSON.parse(JSON.stringify(obj));
@@ -73,14 +74,15 @@
             this.searchTerm = '';
             this.sortBy = 'updatedAt';
             this.sortOrder = 'desc';
-            this.currentPage = 1;
-            this.itemsPerPage = 10;
+            this.recentCollapsedPref = UI.storage.getString(RECENT_COLLAPSED_KEY, '');
 
             this.yamlContent = '';
 
             // Runtime duration baseline estimation per environment file (Section 20.5)
             this.durationModel = null;
             this.durationIncludeUpgrade = UI.storage.getString(DURATION_UPGRADE_KEY, 'true') !== 'false';
+            this.durationHelpOpen = false;
+            this.collapsedDurationFiles = new Set();
 
             this.els = this._cacheDom();
             this._initShell();
@@ -106,6 +108,7 @@
                 'btnClearComposer', 'liveHitPill', 'btnComposerSubmit',
                 'rightPanel', 'btnCloseRight', 'previewStatus', 'yamlPreview',
                 'yamlStatsLine', 'txtDurationBox', 'txtDurationIncludeUpgrade',
+                'btnTxtDurationHelp', 'txtDurationHelpNote',
                 'txtDurationList', 'txtDurationFoot',
                 'btnCopyYaml', 'btnGenerate', 'generateHint'
             ];
@@ -394,6 +397,21 @@
             return this.selectedConfigIds.size + (this.draftArgs.length > 0 && this.draftSelected ? 1 : 0);
         }
 
+        _isRecentCollapsed(pinnedCount) {
+            if (this.searchTerm.trim()) return false;
+            if (pinnedCount === 0) return false;
+            if (this.recentCollapsedPref === '0') return false;
+            if (this.recentCollapsedPref === '1') return true;
+            return true;
+        }
+
+        _toggleRecentCollapsed(pinnedCount) {
+            const nextCollapsed = !this._isRecentCollapsed(pinnedCount);
+            this.recentCollapsedPref = nextCollapsed ? '1' : '0';
+            UI.storage.setString(RECENT_COLLAPSED_KEY, this.recentCollapsedPref);
+            this._renderConfigList();
+        }
+
         _renderConfigList() {
             this._filterAndSortConfigs();
             const totalAll = this.savedConfigs.length;
@@ -406,10 +424,15 @@
                 ? `已合并 ${selectedTotal} 项配置`
                 : '未选配置（可仅生成基础参数）';
 
+            if (this.els.cfgPagination) {
+                this.els.cfgPagination.hidden = true;
+                this.els.cfgPagination.textContent = '';
+            }
+
             const container = this.els.cfgList;
             container.textContent = '';
 
-            // 1. Optional Handoff Draft Card at top (does not participate in search/sort/pagination)
+            // 1. Optional Handoff Draft Card at top (does not participate in search/sort)
             if (this.draftArgs.length > 0) {
                 const draftCard = el('div', `cfg-item draft-handoff${this.draftSelected ? ' active' : ''}`);
                 const top = el('div', 'cfg-item-top');
@@ -453,22 +476,17 @@
 
             if (totalAll === 0) {
                 container.appendChild(el('div', 'empty-state', '还没有保存的配置'));
-                this.els.cfgPagination.hidden = true;
                 return;
             }
             if (totalFiltered === 0) {
                 container.appendChild(el('div', 'empty-state', '没有匹配的配置'));
-                this.els.cfgPagination.hidden = true;
                 return;
             }
 
-            const totalPages = Math.max(1, Math.ceil(totalFiltered / this.itemsPerPage));
-            if (this.currentPage > totalPages) this.currentPage = totalPages;
-            const start = (this.currentPage - 1) * this.itemsPerPage;
-            const pageItems = this.filteredConfigs.slice(start, start + this.itemsPerPage);
+            const pinned = this.filteredConfigs.filter(c => this.pinnedConfigs.includes(c.id));
+            const recent = this.filteredConfigs.filter(c => !this.pinnedConfigs.includes(c.id));
 
-            const frag = document.createDocumentFragment();
-            pageItems.forEach(cfg => {
+            const buildCard = (cfg) => {
                 const isSelected = this.selectedConfigIds.has(cfg.id);
                 const isPinned = this.pinnedConfigs.includes(cfg.id);
                 const card = el('div', `cfg-item${isSelected ? ' active' : ''}`);
@@ -488,7 +506,6 @@
                 });
 
                 left.appendChild(cb);
-                if (isPinned) left.appendChild(el('span', 'tiny-badge', 'TOP'));
                 left.appendChild(el('span', '', cfg.name));
                 if (cfg.schemaVersion === 1) left.appendChild(el('span', 'tiny-badge', 'v1'));
                 top.appendChild(left);
@@ -526,49 +543,46 @@
                     cb.checked = !cb.checked;
                     cb.dispatchEvent(new Event('change'));
                 });
-                frag.appendChild(card);
-            });
+                return card;
+            };
+
+            const frag = document.createDocumentFragment();
+
+            // Pinned section: always expanded
+            if (pinned.length > 0) {
+                const pinnedHeader = el('div', 'rail-section-label');
+                pinnedHeader.appendChild(el('span', '', `置顶 (${pinned.length})`));
+                frag.appendChild(pinnedHeader);
+                pinned.forEach(cfg => frag.appendChild(buildCard(cfg)));
+            }
+
+            // Recent section: collapsible (default collapsed when pinned configs exist)
+            if (recent.length > 0) {
+                const collapsed = this._isRecentCollapsed(pinned.length);
+                const selectedInRecent = recent.filter(c => this.selectedConfigIds.has(c.id)).length;
+                const toggleBtn = el('button', 'rail-section-toggle');
+                toggleBtn.type = 'button';
+                toggleBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+                toggleBtn.title = collapsed ? '点击展开最近配置' : '点击折叠最近配置';
+
+                const tLeft = el('span', 'rail-section-toggle-left');
+                tLeft.appendChild(el('span', 'rail-section-chevron', collapsed ? '▸' : '▾'));
+                tLeft.appendChild(el('span', '', `最近 (${recent.length})`));
+                toggleBtn.appendChild(tLeft);
+
+                if (selectedInRecent > 0) {
+                    toggleBtn.appendChild(el('span', 'rail-section-badge is-accent', `已选 ${selectedInRecent}`));
+                }
+
+                toggleBtn.addEventListener('click', () => this._toggleRecentCollapsed(pinned.length));
+                frag.appendChild(toggleBtn);
+
+                if (!collapsed) {
+                    recent.forEach(cfg => frag.appendChild(buildCard(cfg)));
+                }
+            }
 
             container.appendChild(frag);
-            this._renderPagination(totalPages);
-        }
-
-        _renderPagination(totalPages) {
-            const pag = this.els.cfgPagination;
-            pag.textContent = '';
-            if (totalPages <= 1) {
-                pag.hidden = true;
-                return;
-            }
-            pag.hidden = false;
-
-            const prev = el('button', 'page-btn', '‹');
-            prev.type = 'button';
-            prev.disabled = this.currentPage === 1;
-            prev.addEventListener('click', () => {
-                this.currentPage -= 1;
-                this._renderConfigList();
-            });
-            pag.appendChild(prev);
-
-            for (let p = 1; p <= totalPages; p++) {
-                const btn = el('button', `page-btn${p === this.currentPage ? ' active' : ''}`, String(p));
-                btn.type = 'button';
-                btn.addEventListener('click', () => {
-                    this.currentPage = p;
-                    this._renderConfigList();
-                });
-                pag.appendChild(btn);
-            }
-
-            const next = el('button', 'page-btn', '›');
-            next.type = 'button';
-            next.disabled = this.currentPage === totalPages;
-            next.addEventListener('click', () => {
-                this.currentPage += 1;
-                this._renderConfigList();
-            });
-            pag.appendChild(next);
         }
 
         /* ==================== Temporary RF Arguments & Merged Args (Section 9.5, 9.6 & 18.6) ==================== */
@@ -1141,60 +1155,99 @@
                 lowCoverageThreshold: lowThreshold
             });
 
+            const buildEstimateRight = (est, jobName) => {
+                if (!est || est.status === 'no_coverage') {
+                    const right = el('span', 'txt-duration-right is-warn', '暂无基准');
+                    right.title = `${jobName}：历史库中未运行过所选 ${evalRes.matchedCount} 条用例`;
+                    return right;
+                }
+                const fmt = RF.formatDuration(est.totalMs);
+                const isFull = est.status === 'complete' || est.matchedCaseCount === est.totalCases;
+                const pct = isFull
+                    ? 100
+                    : Math.min(99, Math.max(1, Math.round(est.coveragePct * 100)));
+                const isWarn = est.status === 'low_coverage';
+                const label = isFull ? `约 ${fmt} · 全覆盖` : `≥ ${fmt} · 覆盖 ${pct}%`;
+                const right = el('span', `txt-duration-right${isWarn ? ' is-warn' : ''}`, label);
+                const missing = Math.max(0, est.totalCases - est.matchedCaseCount);
+                const tips = isFull
+                    ? [`${jobName}：全部 ${est.matchedCaseCount}/${est.totalCases} 条命中用例均有历史耗时（100%）`]
+                    : [`${jobName}：${est.matchedCaseCount}/${est.totalCases} 条命中用例有历史耗时（覆盖 ${pct}%），其余 ${missing} 条未计入时长，实际可能更长`];
+                if (!est.hasRootSetup) tips.push('不含 Root 初始化/升级耗时');
+                right.title = tips.join('\n');
+                return right;
+            };
+
             items.forEach(item => {
+                if (item.kind === 'test_suite') {
+                    const alts = Array.isArray(item.alternatives) && item.alternatives.length > 0
+                        ? item.alternatives
+                        : [{ jobName: item.jobName, estimate: item.estimate }];
+
+                    if (alts.length > 1) {
+                        const fileKey = String(item.fileName || '').toLowerCase();
+                        const isCollapsed = this.collapsedDurationFiles.has(fileKey);
+                        const group = el('div', 'txt-duration-group');
+
+                        const head = el('button', 'txt-duration-group-head');
+                        head.type = 'button';
+                        head.setAttribute('aria-expanded', isCollapsed ? 'false' : 'true');
+                        head.title = isCollapsed ? '点击展开全部对应测试床' : '点击折叠测试床列表';
+
+                        const hLeft = el('span', 'txt-duration-left');
+                        hLeft.appendChild(el('span', 'rail-section-chevron', isCollapsed ? '▸' : '▾'));
+                        hLeft.appendChild(el('span', 'txt-duration-file', item.fileName));
+                        head.appendChild(hLeft);
+                        head.appendChild(el('span', 'txt-duration-group-meta', `${alts.length} 个 Job`));
+
+                        head.addEventListener('click', () => {
+                            if (this.collapsedDurationFiles.has(fileKey)) {
+                                this.collapsedDurationFiles.delete(fileKey);
+                            } else {
+                                this.collapsedDurationFiles.add(fileKey);
+                            }
+                            this._renderTxtDurationBox();
+                        });
+                        group.appendChild(head);
+
+                        if (!isCollapsed) {
+                            const subWrap = el('div', 'txt-duration-subrows');
+                            alts.forEach(alt => {
+                                const sub = el('div', 'txt-duration-subrow');
+                                const jobSpan = el('span', 'txt-duration-job', alt.jobName);
+                                jobSpan.title = alt.jobName;
+                                sub.appendChild(jobSpan);
+                                sub.appendChild(buildEstimateRight(alt.estimate, alt.jobName));
+                                subWrap.appendChild(sub);
+                            });
+                            group.appendChild(subWrap);
+                        }
+
+                        listEl.appendChild(group);
+                        return;
+                    }
+
+                    const row = el('div', 'txt-duration-row');
+                    const left = el('span', 'txt-duration-left');
+                    left.appendChild(el('span', 'txt-duration-file', item.fileName));
+                    const jobSpan = el('span', 'txt-duration-job', item.jobName);
+                    jobSpan.title = item.jobName;
+                    left.appendChild(jobSpan);
+                    row.appendChild(left);
+                    row.appendChild(buildEstimateRight(item.estimate, item.jobName));
+                    listEl.appendChild(row);
+                    return;
+                }
+
                 const row = el('div', 'txt-duration-row');
                 const left = el('span', 'txt-duration-left');
                 left.appendChild(el('span', 'txt-duration-file', item.fileName));
-
-                if (item.kind === 'test_suite') {
-                    const altCount = Array.isArray(item.alternatives) ? item.alternatives.length : 0;
-                    const jobLabel = altCount > 1 ? `${item.jobName} +${altCount - 1}` : item.jobName;
-                    const jobSpan = el('span', 'txt-duration-job', jobLabel);
-                    let altTooltip = '';
-                    if (altCount > 1) {
-                        altTooltip = item.alternatives.map(alt => {
-                            const ae = alt.estimate;
-                            if (!ae || ae.status === 'no_coverage') {
-                                return `${alt.jobName}: 暂无基准 (0/${ae ? ae.totalCases : 0})`;
-                            }
-                            const apct = ae.matchedCaseCount === ae.totalCases
-                                ? 100
-                                : Math.min(99, Math.max(1, Math.round(ae.coveragePct * 100)));
-                            const apfx = ae.status === 'complete' ? '约' : '≥';
-                            return `${alt.jobName}: ${apfx} ${RF.formatDuration(ae.totalMs)} (${ae.matchedCaseCount}/${ae.totalCases}, ${apct}%)`;
-                        }).join('\n');
-                        jobSpan.title = altTooltip;
-                    }
-                    left.appendChild(jobSpan);
-                    row.appendChild(left);
-
-                    const est = item.estimate;
-                    if (!est || est.status === 'no_coverage') {
-                        const right = el('span', 'txt-duration-right is-warn', '暂无基准');
-                        right.title = `当前基准 ${item.jobName} 未运行过所选 ${evalRes.matchedCount} 条用例`;
-                        row.appendChild(right);
-                    } else {
-                        const fmt = RF.formatDuration(est.totalMs);
-                        const pct = est.matchedCaseCount === est.totalCases
-                            ? 100
-                            : Math.min(99, Math.max(1, Math.round(est.coveragePct * 100)));
-                        const pfx = est.status === 'complete' ? '约' : '≥';
-                        const isWarn = est.status === 'low_coverage';
-                        const right = el('span', `txt-duration-right${isWarn ? ' is-warn' : ''}`, `${pfx} ${fmt} · ${pct}%`);
-                        const tips = [`${item.jobName}：覆盖 ${est.matchedCaseCount}/${est.totalCases} 条（${pct}%）`];
-                        if (!est.hasRootSetup) tips.push('不含 Root 初始化/升级耗时');
-                        if (altTooltip) tips.push(altTooltip);
-                        right.title = tips.join('\n');
-                        row.appendChild(right);
-                    }
-                } else if (item.kind === 'non_test_suite') {
-                    row.appendChild(left);
+                row.appendChild(left);
+                if (item.kind === 'non_test_suite') {
                     row.appendChild(el('span', 'txt-duration-right is-muted', `非 test_suite（${item.label}）`));
                 } else {
-                    row.appendChild(left);
                     row.appendChild(el('span', 'txt-duration-right is-muted', '未映射测试床'));
                 }
-
                 listEl.appendChild(row);
             });
 
@@ -2107,14 +2160,12 @@
             this.els.cfgSearch.addEventListener('input', () => {
                 this.searchTerm = this.els.cfgSearch.value;
                 this.els.btnClearCfgSearch.hidden = !this.searchTerm;
-                this.currentPage = 1;
                 this._renderConfigList();
             });
             this.els.btnClearCfgSearch.addEventListener('click', () => {
                 this.els.cfgSearch.value = '';
                 this.searchTerm = '';
                 this.els.btnClearCfgSearch.hidden = true;
-                this.currentPage = 1;
                 this._renderConfigList();
             });
 
@@ -2122,7 +2173,6 @@
                 const [by, ord] = this.els.cfgSort.value.split(':');
                 this.sortBy = by;
                 this.sortOrder = ord;
-                this.currentPage = 1;
                 this._renderConfigList();
             });
 
@@ -2198,6 +2248,14 @@
                 if (this.yamlContent) UI.copyText(this.yamlContent, 'YAML 预览已复制');
             });
 
+            if (this.els.btnTxtDurationHelp && this.els.txtDurationHelpNote) {
+                this.els.btnTxtDurationHelp.addEventListener('click', () => {
+                    this.durationHelpOpen = !this.durationHelpOpen;
+                    this.els.txtDurationHelpNote.hidden = !this.durationHelpOpen;
+                    this.els.btnTxtDurationHelp.setAttribute('aria-expanded', this.durationHelpOpen ? 'true' : 'false');
+                });
+            }
+
             if (this.els.txtDurationIncludeUpgrade) {
                 this.els.txtDurationIncludeUpgrade.addEventListener('change', () => {
                     this.durationIncludeUpgrade = Boolean(this.els.txtDurationIncludeUpgrade.checked);
@@ -2210,6 +2268,9 @@
                 if (e.key === DURATION_UPGRADE_KEY) {
                     this.durationIncludeUpgrade = UI.storage.getString(DURATION_UPGRADE_KEY, 'true') !== 'false';
                     this._renderTxtDurationBox();
+                } else if (e.key === RECENT_COLLAPSED_KEY) {
+                    this.recentCollapsedPref = UI.storage.getString(RECENT_COLLAPSED_KEY, '');
+                    this._renderConfigList();
                 }
             });
 

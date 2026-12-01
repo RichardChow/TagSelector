@@ -15,6 +15,7 @@
     const HANDOFF_SESSION_KEY = 'ts.handoff.toTxt';
     const DURATION_JOB_KEY = 'ts.duration.job';
     const DURATION_UPGRADE_KEY = 'ts.duration.includeUpgrade';
+    const RECENT_COLLAPSED_KEY = 'ts.recentCollapsed';
 
     function deepClone(obj) {
         return JSON.parse(JSON.stringify(obj));
@@ -77,6 +78,7 @@
             this.pinnedConfigs = [];
             this.cfgSearchTerm = '';
             this.manageSearchTerm = '';
+            this.recentCollapsedPref = UI.storage.getString(RECENT_COLLAPSED_KEY, '');
             this.activeConfig = null; // { id, name, originalArgs, originalRules }
             this.hasUnsavedChanges = false;
             this.pendingReplaceConfigId = null;
@@ -1948,6 +1950,22 @@
             });
         }
 
+        _isRecentCollapsed(pinnedCount, activeInRecent) {
+            if (this.cfgSearchTerm.trim()) return false;
+            if (pinnedCount === 0) return false;
+            if (this.recentCollapsedPref === '0') return false;
+            if (this.recentCollapsedPref === '1') return true;
+            if (activeInRecent) return false;
+            return true;
+        }
+
+        _toggleRecentCollapsed(pinnedCount, activeInRecent) {
+            const nextCollapsed = !this._isRecentCollapsed(pinnedCount, activeInRecent);
+            this.recentCollapsedPref = nextCollapsed ? '1' : '0';
+            UI.storage.setString(RECENT_COLLAPSED_KEY, this.recentCollapsedPref);
+            this._renderConfigList();
+        }
+
         _renderConfigList() {
             const box = this.els.cfgList;
             box.textContent = '';
@@ -1969,10 +1987,7 @@
             const pinned = filtered.filter(c => this.pinnedConfigs.includes(c.id)).sort(sortByUpdatedDesc);
             const recent = filtered.filter(c => !this.pinnedConfigs.includes(c.id)).sort(sortByUpdatedDesc);
 
-            const renderGroup = (title, list) => {
-                if (!list.length) return;
-                box.appendChild(el('div', 'rail-section-label', title));
-
+            const renderItems = (list) => {
                 list.forEach(cfg => {
                     const isActive = Boolean(this.activeConfig && this.activeConfig.id === cfg.id);
                     const isPinned = this.pinnedConfigs.includes(cfg.id);
@@ -2077,8 +2092,42 @@
                 });
             };
 
-            renderGroup('置顶', pinned);
-            renderGroup('最近', recent);
+            if (pinned.length > 0) {
+                const pinnedHeader = el('div', 'rail-section-label');
+                pinnedHeader.appendChild(el('span', '', `置顶 (${pinned.length})`));
+                box.appendChild(pinnedHeader);
+                renderItems(pinned);
+            }
+
+            if (recent.length > 0) {
+                const activeInRecent = Boolean(this.activeConfig && recent.some(c => c.id === this.activeConfig.id));
+                const collapsed = this._isRecentCollapsed(pinned.length, activeInRecent);
+
+                const toggleBtn = el('button', 'rail-section-toggle');
+                toggleBtn.type = 'button';
+                toggleBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+                toggleBtn.title = collapsed ? '点击展开最近配置' : '点击折叠最近配置';
+
+                const tLeft = el('span', 'rail-section-toggle-left');
+                tLeft.appendChild(el('span', 'rail-section-chevron', collapsed ? '▸' : '▾'));
+                tLeft.appendChild(el('span', '', `最近 (${recent.length})`));
+                toggleBtn.appendChild(tLeft);
+
+                if (activeInRecent) {
+                    toggleBtn.appendChild(el(
+                        'span',
+                        'rail-section-badge is-accent',
+                        this.hasUnsavedChanges ? '编辑中' : '当前'
+                    ));
+                }
+
+                toggleBtn.addEventListener('click', () => this._toggleRecentCollapsed(pinned.length, activeInRecent));
+                box.appendChild(toggleBtn);
+
+                if (!collapsed) {
+                    renderItems(recent);
+                }
+            }
         }
 
         _loadConfig(configId) {
@@ -2843,6 +2892,9 @@
                         this.selectedDurationJob = nextJob;
                         this._renderDurationUI();
                     }
+                } else if (e.key === RECENT_COLLAPSED_KEY) {
+                    this.recentCollapsedPref = UI.storage.getString(RECENT_COLLAPSED_KEY, '');
+                    this._renderConfigList();
                 }
             });
 

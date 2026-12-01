@@ -203,6 +203,57 @@ a {
   justify-content: space-between;
 }
 
+.rail-section-toggle {
+  width: 100%;
+  margin-top: 4px;
+  padding: 6px 8px;
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  font-family: inherit;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--ink-3);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  cursor: pointer;
+  text-align: left;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.rail-section-toggle:hover {
+  background: var(--bg-hover);
+  color: var(--ink-1);
+}
+.rail-section-toggle-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.rail-section-chevron {
+  font-size: var(--fs-xs);
+  width: 12px;
+  text-align: center;
+  color: var(--ink-3);
+  flex-shrink: 0;
+}
+.rail-section-badge {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  padding: 0 6px;
+  border-radius: var(--r-pill);
+  background: var(--tag-bg);
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.rail-section-badge.is-accent {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
 .rail-pagination {
   padding: 4px 10px;
   border-top: 1px solid var(--border-hairline);

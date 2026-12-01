@@ -10,9 +10,9 @@
       if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
     } catch (e) {}
   </script>
-  <link rel="stylesheet" href="tokens.css?v=2.3">
-  <link rel="stylesheet" href="styles.css?v=2.3">
-  <link rel="stylesheet" href="config-generator.css?v=2.3">
+  <link rel="stylesheet" href="tokens.css?v=2.4">
+  <link rel="stylesheet" href="styles.css?v=2.4">
+  <link rel="stylesheet" href="config-generator.css?v=2.4">
 </head>
 <body>
   <div id="app" class="shell">
@@ -136,7 +136,7 @@
               <div class="field-group">
                 <label class="field-label" for="ftpRing">ftp_ring</label>
                 <select id="ftpRing" class="field-input">
-                  <option value="none">none (omit)</option>
+                  <option value="none">none</option>
                   <option value="all">all</option>
                 </select>
               </div>
@@ -144,7 +144,7 @@
               <div class="field-group">
                 <label class="field-label" for="fileType">file_type</label>
                 <select id="fileType" class="field-input">
-                  <option value="tar">tar (omit)</option>
+                  <option value="tar">tar</option>
                   <option value="bin">bin</option>
                 </select>
               </div>
@@ -255,11 +255,17 @@
         <div id="yamlStatsLine" class="output-stats"></div>
         <div id="txtDurationBox" class="txt-duration-box" hidden>
           <div class="txt-duration-head">
-            <span class="txt-duration-title">按环境预估耗时</span>
+            <span class="txt-duration-title-wrap">
+              <span class="txt-duration-title">按环境预估耗时</span>
+              <button id="btnTxtDurationHelp" class="txt-duration-help-btn" type="button" aria-label="查看覆盖率说明" aria-expanded="false" title="「覆盖 X%」表示命中用例中该测试床有历史耗时记录的比例；未覆盖用例未计入时长，前带 ≥ 表示实际耗时可能更长（点击展开说明）">?</button>
+            </span>
             <label class="duration-upgrade-toggle">
               <input id="txtDurationIncludeUpgrade" type="checkbox" checked>
               <span>含升级</span>
             </label>
+          </div>
+          <div id="txtDurationHelpNote" class="txt-duration-help-note" hidden>
+            「覆盖 X%」指命中用例中该测试床有历史耗时记录的比例；未覆盖的用例未计入总时长，因此前带 ≥（实际耗时可能更长）。多 Job 环境默认列出全部对应测试床。
           </div>
           <div id="txtDurationList" class="txt-duration-list"></div>
           <div id="txtDurationFoot" class="txt-duration-foot"></div>
@@ -319,12 +325,12 @@
     <div id="toastWrap" class="toast-wrap"></div>
   </div>
 
-  <script src="config.js?v=2.3"></script>
-  <script src="data/suite-tags.js?v=2.3"></script>
-  <script src="data/duration-baseline.js?v=2.3"></script>
-  <script src="rf-engine.js?v=2.3"></script>
-  <script src="api-client.js?v=2.3"></script>
-  <script src="ui-common.js?v=2.3"></script>
-  <script src="config-generator.js?v=2.3"></script>
+  <script src="config.js?v=2.4"></script>
+  <script src="data/suite-tags.js?v=2.4"></script>
+  <script src="data/duration-baseline.js?v=2.4"></script>
+  <script src="rf-engine.js?v=2.4"></script>
+  <script src="api-client.js?v=2.4"></script>
+  <script src="ui-common.js?v=2.4"></script>
+  <script src="config-generator.js?v=2.4"></script>
 </body>
 </html>
