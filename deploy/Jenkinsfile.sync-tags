@@ -23,6 +23,11 @@ pipeline {
 
     parameters {
         string(
+            name: 'RUN_AS_USER',
+            defaultValue: 'enm',
+            description: '当 Jenkins 以 root 运行时，自动切换到该用户执行 SVN 更新与发布（复用其 .subversion 凭据并保持文件属主为 enm）'
+        )
+        string(
             name: 'REPO_DIR',
             defaultValue: '/home/enm/NPTI_CLI/tools/web',
             description: 'TagSelector 代码与脚本在 109 上的路径（当前即线上 tools/web 目录）'
@@ -79,10 +84,17 @@ test -f "${REPO_DIR}/deploy/sync-suite-tags.sh"
 test -d "${SUITE_DIR}"
 "${PYTHON_BIN}" -c "import robot; print('Robot Framework:', robot.__version__)"
 
+TARGET_USER="${RUN_AS_USER:-enm}"
 if [ "${SKIP_SVN_UP}" != "true" ]; then
     REV_BEFORE="$(svn info "${SUITE_DIR}" 2>/dev/null | awk -F': ' '/^Revision:/{print $2}' || true)"
     echo "SVN 更新前版本: ${REV_BEFORE:-unknown}"
-    svn update --non-interactive "${SUITE_DIR}"
+    if [ "$(id -u)" -eq 0 ] && [ -n "${TARGET_USER}" ] && [ "${TARGET_USER}" != "root" ]; then
+        USER_HOME="$(getent passwd "${TARGET_USER}" | cut -d: -f6)"
+        echo "检测到当前为 root，自动切换至 ${TARGET_USER}（凭据目录: ${USER_HOME}/.subversion）执行 svn update..."
+        su -s /bin/bash "${TARGET_USER}" -c "export HOME='${USER_HOME}'; svn update --non-interactive --config-dir '${USER_HOME}/.subversion' '${SUITE_DIR}'"
+    else
+        svn update --non-interactive "${SUITE_DIR}"
+    fi
     REV_AFTER="$(svn info "${SUITE_DIR}" 2>/dev/null | awk -F': ' '/^Revision:/{print $2}' || true)"
     echo "SVN 更新后版本: ${REV_AFTER:-unknown}"
 else
@@ -98,6 +110,7 @@ fi
                     def rc = sh(returnStatus: true, script: '''#!/bin/bash
 set -euo pipefail
 
+RUN_AS_USER="${RUN_AS_USER:-enm}" \
 SKIP_SVN_UP=true \
 SUITE_DIR="${SUITE_DIR}" \
 WEB_DIR="${WEB_DIR}" \

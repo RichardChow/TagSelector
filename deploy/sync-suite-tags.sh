@@ -5,6 +5,7 @@
 #       （可选同步 rf-insight 耗时基准，对齐同一份 treeHash）-> 原子覆盖发布到线上静态目录
 #
 # 默认路径已匹配 109 现场环境，均可通过环境变量覆盖：
+#   RUN_AS_USER        默认为 enm（当由 root/Jenkins 触发时自动切回 enm 执行，读取其 SVN 凭据并保持文件属主为 enm）
 #   SUITE_DIR          默认为 /home/enm/NPTI_CLI/Case/test_suite
 #   WEB_DIR            默认为 /home/enm/NPTI_CLI/tools/web
 #   PYTHON_BIN         默认为 /usr/bin/python3（需已安装 robotframework，不依赖 openpyxl）
@@ -27,8 +28,10 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_PATH="$SCRIPT_DIR/$(basename "${BASH_SOURCE[0]}")"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
+RUN_AS_USER="${RUN_AS_USER:-enm}"
 SUITE_DIR="${SUITE_DIR:-/home/enm/NPTI_CLI/Case/test_suite}"
 WEB_DIR="${WEB_DIR:-/home/enm/NPTI_CLI/tools/web}"
 PYTHON_BIN="${PYTHON_BIN:-/usr/bin/python3}"
@@ -37,6 +40,14 @@ RUN_VERIFY="${RUN_VERIFY:-false}"
 SYNC_DURATION="${SYNC_DURATION:-true}"
 DURATION_API_BASE="${DURATION_API_BASE:-http://10.91.90.27:18080/api/live/atom-baseline}"
 SYNC_REPO_DATA="${SYNC_REPO_DATA:-false}"
+
+# 若当前以 root 运行（例如 109 Jenkins built-in 节点），自动降权切换到 enm 执行，
+# 以便读取 /home/enm/.subversion 凭据并确保发布文件属主始终为 enm:enm
+if [ "$(id -u)" -eq 0 ] && [ -n "$RUN_AS_USER" ] && [ "$RUN_AS_USER" != "root" ] && id "$RUN_AS_USER" >/dev/null 2>&1; then
+    USER_HOME="$(getent passwd "$RUN_AS_USER" | cut -d: -f6)"
+    export RUN_AS_USER SUITE_DIR WEB_DIR PYTHON_BIN SKIP_SVN_UP RUN_VERIFY SYNC_DURATION DURATION_API_BASE SYNC_REPO_DATA
+    exec su -s /bin/bash "$RUN_AS_USER" -c "export HOME='$USER_HOME'; exec bash '$SCRIPT_PATH'"
+fi
 
 TEMPLATE_HTML="$REPO_ROOT/suite-tag-tree.html"
 EXTRACT_SCRIPT="$REPO_ROOT/scripts/extract_suite_tags.py"
@@ -86,7 +97,11 @@ if [ "$SKIP_SVN_UP" != "true" ]; then
     fi
     REV_BEFORE="$(svn info "$SUITE_DIR" 2>/dev/null | awk -F': ' '/^Revision:/{print $2}' || true)"
     echo "[STEP 1/5] 执行 svn update --non-interactive $SUITE_DIR (当前版本: ${REV_BEFORE:-unknown})"
-    svn update --non-interactive "$SUITE_DIR"
+    if [ -d "${HOME:-}/.subversion" ]; then
+        svn update --non-interactive --config-dir "${HOME}/.subversion" "$SUITE_DIR"
+    else
+        svn update --non-interactive "$SUITE_DIR"
+    fi
     REV_AFTER="$(svn info "$SUITE_DIR" 2>/dev/null | awk -F': ' '/^Revision:/{print $2}' || true)"
     echo "[OK] SVN 已更新至版本: ${REV_AFTER:-unknown}"
 else
