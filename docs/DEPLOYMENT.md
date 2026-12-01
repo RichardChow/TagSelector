@@ -177,15 +177,15 @@ DEPLOY_DIR=/home/enm/NPTI_CLI/tools/web bash deploy/deploy-to-jenkins.sh
 
 - **默认 109 参数**：
   - 执行用户：`enm`
+  - 代码与线上静态目录：`REPO_DIR=/home/enm/NPTI_CLI/tools/web`、`WEB_DIR=/home/enm/NPTI_CLI/tools/web`（原子更新 `data/suite-tags.{json,js}`、`suite-tag-tree.html`，以及 `data/duration-baseline.{json,js}`）
   - 套件目录：`/home/enm/NPTI_CLI/Case/test_suite`
-  - 线上静态目录：`/home/enm/NPTI_CLI/tools/web`（原子更新 `data/suite-tags.{json,js}`、`suite-tag-tree.html`，以及 `data/duration-baseline.{json,js}`）
   - Python：`/usr/bin/python3`（已含 Robot Framework 6.0.2，跳过 `.xlsx` 无需 `openpyxl`）
   - 定时规则：每天凌晨 `02:00`（`0 2 * * *`），同时支持随时在 Jenkins 点击 `Build with Parameters` 手动触发
 - **手动命令行试跑**：
   ```bash
-  bash /home/enm/TagSelector/deploy/sync-suite-tags.sh
+  bash /home/enm/NPTI_CLI/tools/web/deploy/sync-suite-tags.sh
   # 如仅同步 Suite Tag、跳过耗时基准采集：
-  SYNC_DURATION=false bash /home/enm/TagSelector/deploy/sync-suite-tags.sh
+  SYNC_DURATION=false bash /home/enm/NPTI_CLI/tools/web/deploy/sync-suite-tags.sh
   ```
 - **API 兜底同源配置**：在 109 启动 `api_server.py` 时建议设置：
   ```bash

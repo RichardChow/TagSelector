@@ -193,7 +193,7 @@ if [ "$DURATION_UPDATED" = "true" ]; then
     atomic_install "$STAGE_DIR/data/duration-baseline.js"   "$WEB_DIR/data/duration-baseline.js"
 fi
 
-if [ "$SYNC_REPO_DATA" = "true" ]; then
+if [ "$SYNC_REPO_DATA" = "true" ] && [ "$(cd "$REPO_ROOT" && pwd -P)" != "$(cd "$WEB_DIR" && pwd -P)" ]; then
     echo "[INFO] 同步写回仓库目录 $REPO_ROOT ..."
     atomic_install "$STAGE_DIR/data/suite-tags.json" "$REPO_ROOT/data/suite-tags.json"
     atomic_install "$STAGE_DIR/data/suite-tags.js"   "$REPO_ROOT/data/suite-tags.js"

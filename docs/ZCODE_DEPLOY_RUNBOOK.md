@@ -128,7 +128,15 @@ fi
 /home/enm/TagSelector/server/venv/bin/pip install -r /home/enm/TagSelector/server/requirements.txt
 /home/enm/TagSelector/server/venv/bin/python -c "import flask, flask_cors; print('Flask OK')"
 ```
-> 若 109 无法访问公网 PyPI：可从办公机下载 `Flask` / `Flask-CORS` 对应 Linux wheel 包传至 109 用 `--no-index --find-links=...` 安装，或直接复用旧版 5000 端口已有的 Python 解释器路径（记录为 `API_PYTHON`）。
+> **若 109 无法访问公网 PyPI（出现 `ReadTimeoutError` / `SSLEOFError`）**，新版依赖与旧版相同（仅 `Flask` + `Flask-CORS`），按优先级三选一：
+> 1. **直接复用旧后端现成 venv（最快，零下载）**：
+>    ```bash
+>    /home/enm/NPTI_CLI/api/venv/bin/python -c "import flask, flask_cors; print('Flask OK')"
+>    rm -rf /home/enm/NPTI_CLI/tools/web/server/venv
+>    echo 'PYTHON_BIN=/home/enm/NPTI_CLI/api/venv/bin/python' >> /home/enm/NPTI_CLI/tools/web/server/.env
+>    ```
+> 2. **使用国内/内网镜像源**：`venv/bin/pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple`
+> 3. **离线 wheel 包**：在联网机 `pip download -r server/requirements.txt -d ./wheelhouse` 上传后执行 `venv/bin/pip install --no-index --find-links=/tmp/wheelhouse -r requirements.txt`（详见 [OPS_MANUAL.md](OPS_MANUAL.md) 第 2 节）。
 
 ---
 

@@ -23,8 +23,8 @@ pipeline {
     parameters {
         string(
             name: 'REPO_DIR',
-            defaultValue: '/home/enm/TagSelector',
-            description: 'TagSelector 仓库在 109 上的本地路径'
+            defaultValue: '/home/enm/NPTI_CLI/tools/web',
+            description: 'TagSelector 代码与脚本在 109 上的路径（当前即线上 tools/web 目录）'
         )
         string(
             name: 'SUITE_DIR',
