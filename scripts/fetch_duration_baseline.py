@@ -527,7 +527,7 @@ def generate_duration_baseline(
         pr_tot = idx_meta.get("pure_reg_count") or 0
         ci_pct = int(round(ci_hit * 100.0 / ci_tot)) if ci_tot > 0 else 0
         pr_pct = int(round(pure_reg_hit * 100.0 / pr_tot)) if pr_tot > 0 else 0
-        if ci_hit > 0 and (pure_reg_hit / pr_tot if pr_tot > 0 else 0.0) < 0.05:
+        if ci_hit > 0 and (pure_reg_hit / pr_tot if pr_tot > 0 else 0.0) < 0.20:
             scope_tag = "仅 ci_night"
         elif ci_hit > 0:
             scope_tag = "ci + reg"

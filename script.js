@@ -1764,10 +1764,12 @@
                 hint.textContent = `${pfx} ${fmtTotal}`;
             } else if (est.status === 'low_coverage' || est.coveragePct < 0.95) {
                 const isLow = est.status === 'low_coverage';
+                const missing = Math.max(0, est.totalCases - est.matchedCaseCount);
                 this.els.durationValue.className = `duration-value mono tabular${isLow ? ' is-warn' : ''}`;
                 this.els.durationValue.textContent = `≥ ${fmtTotal}`;
                 this.els.durationCoverage.hidden = false;
-                this.els.durationCoverage.textContent = `已覆盖 ${est.matchedCaseCount}/${est.totalCases}（${pct}%）`;
+                this.els.durationCoverage.textContent = `仅计 ${est.matchedCaseCount} 条`;
+                this.els.durationCoverage.title = `仅计 ${est.matchedCaseCount} 条 · ${missing} 条无历史耗时（未计入，实际耗时可能更长）`;
                 this.els.durationNotice.hidden = false;
                 this.els.durationNotice.className = `duration-notice${isLow ? ' is-warn' : ''}`;
                 this.els.durationNotice.textContent = '';
@@ -1777,8 +1779,9 @@
                 this.els.durationNotice.appendChild(el('span', '', warnParts.join(' · ')));
                 if (est.suggestedJob) {
                     const sugPct = Math.max(1, Math.round(est.suggestedJob.coveragePct * 100));
-                    const btn = el('button', 'duration-suggest-btn', `切至 ${est.suggestedJob.jobName}（覆盖 ${sugPct}%）`);
+                    const btn = el('button', 'duration-suggest-btn', `切至 ${est.suggestedJob.jobName}（计 ${est.suggestedJob.matchedCaseCount} 条）`);
                     btn.type = 'button';
+                    btn.title = `覆盖 ${est.suggestedJob.matchedCaseCount}/${est.suggestedJob.totalCases} 条（${sugPct}%）`;
                     btn.addEventListener('click', () => this._switchDurationJob(est.suggestedJob.jobName));
                     this.els.durationNotice.appendChild(btn);
                 }
@@ -1786,10 +1789,14 @@
                 hint.className = `live-duration-hint mono tabular${isLow ? ' is-warn' : ''}`;
                 hint.textContent = `≥ ${fmtTotal}`;
             } else if (est.status === 'partial') {
+                const missing = Math.max(0, est.totalCases - est.matchedCaseCount);
                 this.els.durationValue.className = 'duration-value mono tabular';
                 this.els.durationValue.textContent = `≥ ${fmtTotal}`;
                 this.els.durationCoverage.hidden = false;
-                this.els.durationCoverage.textContent = `已覆盖 ${est.matchedCaseCount}/${est.totalCases}（${pct}%）`;
+                this.els.durationCoverage.textContent = missing > 0 ? `计 ${est.matchedCaseCount} 条` : `全部 ${est.totalCases} 条`;
+                this.els.durationCoverage.title = missing > 0
+                    ? `仅计 ${est.matchedCaseCount} 条 · ${missing} 条无历史耗时`
+                    : `全部 ${est.totalCases} 条用例均有历史耗时`;
                 const notes = [];
                 if (!est.hasRootSetup) notes.push('不含 Root 初始化/升级耗时');
                 if (highSkipZero) notes.push(`含 ${est.skipZeroCount} 条历史 SKIP(0s)`);
@@ -1808,7 +1815,8 @@
                 this.els.durationValue.className = 'duration-value mono tabular';
                 this.els.durationValue.textContent = `约 ${fmtTotal}`;
                 this.els.durationCoverage.hidden = false;
-                this.els.durationCoverage.textContent = `已覆盖 ${est.matchedCaseCount}/${est.totalCases}（100%）`;
+                this.els.durationCoverage.textContent = `全量 ${est.totalCases} 条`;
+                this.els.durationCoverage.title = `全部 ${est.totalCases} 条用例均有历史耗时`;
                 if (highSkipZero) {
                     this.els.durationNotice.hidden = false;
                     this.els.durationNotice.className = 'duration-notice';

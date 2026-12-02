@@ -10,9 +10,9 @@
       if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
     } catch (e) {}
   </script>
-  <link rel="stylesheet" href="tokens.css?v=2.5">
-  <link rel="stylesheet" href="styles.css?v=2.5">
-  <link rel="stylesheet" href="config-generator.css?v=2.5">
+  <link rel="stylesheet" href="tokens.css?v=2.6">
+  <link rel="stylesheet" href="styles.css?v=2.6">
+  <link rel="stylesheet" href="config-generator.css?v=2.6">
 </head>
 <body>
   <div id="app" class="shell">
@@ -257,7 +257,7 @@
           <div class="txt-duration-head">
             <span class="txt-duration-title-wrap">
               <span class="txt-duration-title">按环境预估耗时</span>
-              <button id="btnTxtDurationHelp" class="txt-duration-help-btn" type="button" aria-label="查看耗时说明" aria-expanded="false" title="点击展开环境级别徽标、覆盖率与跨环境参考说明">?</button>
+              <button id="btnTxtDurationHelp" class="txt-duration-help-btn" type="button" aria-label="查看耗时说明" aria-expanded="false" title="点击展开环境级别徽标、下限标记与跨环境参考说明">?</button>
             </span>
             <span class="txt-duration-toggles">
               <label id="txtDurationCrossEnvWrap" class="duration-upgrade-toggle" hidden title="默认关闭；勾选后对当前环境缺失的用例（如纯 regression）借用高覆盖测试床耗时补齐估算">
@@ -271,7 +271,7 @@
             </span>
           </div>
           <div id="txtDurationHelpNote" class="txt-duration-help-note" hidden>
-            Job 旁徽标（如 [仅 ci] / [ci+reg]）表示该环境历史实际跑过的测试级别（悬停可看各级别覆盖健康度）。当选中用例超出该环境历史范围时显示已命中条数与 ≥ 下限；可按需勾选「缺项借参考」借用全量环境估算完整时长。
+            Job 旁徽标（仅 ci / ci+reg）表示该环境历史实际跑过的级别；时间前带 ≥ 表示部分用例无历史耗时（鼠标悬停该行可查看「仅计 X 条 · Y 条无历史耗时」详情）；可按需勾选「缺项借参考」借用全量环境估算完整时长。
           </div>
           <div id="txtDurationList" class="txt-duration-list"></div>
           <div id="txtDurationFoot" class="txt-duration-foot"></div>
@@ -331,12 +331,12 @@
     <div id="toastWrap" class="toast-wrap"></div>
   </div>
 
-  <script src="config.js?v=2.5"></script>
-  <script src="data/suite-tags.js?v=2.5"></script>
-  <script src="data/duration-baseline.js?v=2.5"></script>
-  <script src="rf-engine.js?v=2.5"></script>
-  <script src="api-client.js?v=2.5"></script>
-  <script src="ui-common.js?v=2.5"></script>
-  <script src="config-generator.js?v=2.5"></script>
+  <script src="config.js?v=2.6"></script>
+  <script src="data/suite-tags.js?v=2.6"></script>
+  <script src="data/duration-baseline.js?v=2.6"></script>
+  <script src="rf-engine.js?v=2.6"></script>
+  <script src="api-client.js?v=2.6"></script>
+  <script src="ui-common.js?v=2.6"></script>
+  <script src="config-generator.js?v=2.6"></script>
 </body>
 </html>

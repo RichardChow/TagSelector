@@ -1167,7 +1167,6 @@
             const buildJobLabelWrap = (jobName) => {
                 const wrap = el('span', 'txt-duration-job-wrap');
                 const jobSpan = el('span', 'txt-duration-job', jobName);
-                jobSpan.title = jobName;
                 wrap.appendChild(jobSpan);
                 const jm = this.durationModel.jobsByName && this.durationModel.jobsByName.get(jobName);
                 if (jm && jm.scope && jm.scope.shortBadge) {
@@ -1179,42 +1178,56 @@
                 return wrap;
             };
 
+            const buildEstimateTip = (est, jobName) => {
+                const jm = this.durationModel.jobsByName && this.durationModel.jobsByName.get(jobName);
+                const profileLine = (jm && jm.scope && jm.scope.summary) ? `环境画像：${jm.scope.summary}` : '';
+                if (!est || est.status === 'no_coverage') {
+                    const tips = [`${jobName}：所选 ${evalRes.matchedCount} 条用例均无历史耗时记录`];
+                    if (profileLine) tips.push(profileLine);
+                    return tips.join('\n');
+                }
+                if (est.status === 'cross_env' && est.borrowedCaseCount > 0) {
+                    const stillMissing = est.unmatchedAfterBorrowCount || 0;
+                    const parts = [`${jobName}：本机仅计 ${est.matchedCaseCount} 条 + 借用 ${est.borrowedFromJob} 参考 ${est.borrowedCaseCount} 条`];
+                    if (stillMissing > 0) parts[0] += `（仍有 ${stillMissing} 条无历史耗时）`;
+                    if (!est.hasRootSetup) parts.push('不含 Root 初始化/升级耗时');
+                    if (profileLine) parts.push(profileLine);
+                    return parts.join('\n');
+                }
+                const isFull = est.status === 'complete' || est.matchedCaseCount === est.totalCases;
+                const missing = Math.max(0, est.totalCases - est.matchedCaseCount);
+                const tips = isFull
+                    ? [`${jobName}：全部 ${est.totalCases} 条用例均有历史耗时`]
+                    : [`${jobName}：仅计 ${est.matchedCaseCount} 条 · ${missing} 条无历史耗时（未计入，实际耗时可能更长）`];
+                if (!est.hasRootSetup) tips.push('不含 Root 初始化/升级耗时');
+                if (profileLine) tips.push(profileLine);
+                return tips.join('\n');
+            };
+
             const buildEstimateRight = (est, jobName) => {
                 if (est && est.borrowCandidate && est.borrowCandidate.borrowableCount > 0) {
                     anyCanBorrow = true;
                 }
+                const tip = buildEstimateTip(est, jobName);
                 if (!est || est.status === 'no_coverage') {
                     const right = el('span', 'txt-duration-right is-warn', '暂无基准');
-                    right.title = `${jobName}：历史库中未运行过所选 ${evalRes.matchedCount} 条用例`;
-                    return right;
+                    right.title = tip;
+                    return { right, tip };
                 }
                 const fmt = RF.formatDuration(est.totalMs);
                 if (est.status === 'cross_env' && est.borrowedCaseCount > 0) {
                     const stillMissing = est.unmatchedAfterBorrowCount || 0;
                     const pfx = stillMissing > 0 ? '≥' : '≈';
-                    const right = el('span', 'txt-duration-right', `${pfx} ${fmt} · 借 ${est.borrowedCaseCount} 条`);
-                    const tips = [`${jobName}：本机覆盖 ${est.matchedCaseCount}/${est.totalCases} 条 + 借用 ${est.borrowedFromJob} 参考 ${est.borrowedCaseCount} 条`];
-                    if (stillMissing > 0) tips.push(`仍缺 ${stillMissing} 条未计入`);
-                    if (!est.hasRootSetup) tips.push('不含 Root 初始化/升级耗时');
-                    right.title = tips.join('\n');
-                    return right;
+                    const right = el('span', 'txt-duration-right', `${pfx} ${fmt}`);
+                    right.title = tip;
+                    return { right, tip };
                 }
                 const isFull = est.status === 'complete' || est.matchedCaseCount === est.totalCases;
-                const pct = isFull
-                    ? 100
-                    : Math.min(99, Math.max(1, Math.round(est.coveragePct * 100)));
                 const isWarn = est.status === 'low_coverage';
-                const label = isFull
-                    ? `约 ${fmt} · 全覆盖`
-                    : (est.coveragePct >= 0.95 ? `≥ ${fmt} · 已覆盖 ${pct}%` : `≥ ${fmt} · ${est.matchedCaseCount}/${est.totalCases} (${pct}%)`);
+                const label = isFull ? `约 ${fmt}` : `≥ ${fmt}`;
                 const right = el('span', `txt-duration-right${isWarn ? ' is-warn' : ''}`, label);
-                const missing = Math.max(0, est.totalCases - est.matchedCaseCount);
-                const tips = isFull
-                    ? [`${jobName}：全部 ${est.matchedCaseCount}/${est.totalCases} 条命中用例均有历史耗时（100%）`]
-                    : [`${jobName}：已覆盖 ${est.matchedCaseCount}/${est.totalCases} 条（${pct}%），缺少 ${missing} 条${est.missingPureRegCount > 0 ? `（含 ${est.missingPureRegCount} 条纯 regression）` : ''}`];
-                if (!est.hasRootSetup) tips.push('不含 Root 初始化/升级耗时');
-                right.title = tips.join('\n');
-                return right;
+                right.title = tip;
+                return { right, tip };
             };
 
             items.forEach(item => {
@@ -1264,15 +1277,20 @@
                         group.appendChild(head);
 
                         // Evaluate right labels even when collapsed so anyCanBorrow stays accurate
-                        const builtSubs = alts.map(alt => ({
-                            jobWrap: buildJobLabelWrap(alt.jobName),
-                            rightEl: buildEstimateRight(alt.estimate, alt.jobName)
-                        }));
+                        const builtSubs = alts.map(alt => {
+                            const res = buildEstimateRight(alt.estimate, alt.jobName);
+                            return {
+                                jobWrap: buildJobLabelWrap(alt.jobName),
+                                rightEl: res.right,
+                                tip: res.tip
+                            };
+                        });
 
                         if (!isCollapsed) {
                             const subWrap = el('div', 'txt-duration-subrows');
                             builtSubs.forEach(bs => {
                                 const sub = el('div', 'txt-duration-subrow');
+                                sub.title = bs.tip;
                                 sub.appendChild(bs.jobWrap);
                                 sub.appendChild(bs.rightEl);
                                 subWrap.appendChild(sub);
@@ -1284,13 +1302,17 @@
                         return;
                     }
 
-                    const row = el('div', 'txt-duration-row');
-                    const left = el('span', 'txt-duration-left');
-                    left.appendChild(el('span', 'txt-duration-file', item.fileName));
-                    left.appendChild(buildJobLabelWrap(item.jobName));
-                    row.appendChild(left);
-                    row.appendChild(buildEstimateRight(item.estimate, item.jobName));
-                    listEl.appendChild(row);
+                    const res = buildEstimateRight(item.estimate, item.jobName);
+                    const single = el('div', 'txt-duration-single');
+                    single.title = res.tip;
+                    const topRow = el('div', 'txt-duration-single-top');
+                    topRow.appendChild(el('span', 'txt-duration-file', item.fileName));
+                    topRow.appendChild(res.right);
+                    single.appendChild(topRow);
+                    const subRow = el('div', 'txt-duration-single-sub');
+                    subRow.appendChild(buildJobLabelWrap(item.jobName));
+                    single.appendChild(subRow);
+                    listEl.appendChild(single);
                     return;
                 }
 

@@ -1048,19 +1048,21 @@
             }
             const ciPct = ciTotal > 0 ? ciHit / ciTotal : 0;
             const pureRegPct = pureRegTotal > 0 ? pureRegHit / pureRegTotal : 0;
-            const PURE_REG_NOISE_THRESHOLD = 0.05;
+            // Pure-regression coverage >= 20% indicates a real regression-capable environment;
+            // below 20% is occasional ad-hoc / leftover noise on a ci_night runner.
+            const PURE_REG_THRESHOLD = 0.20;
 
             let kind = 'other';
             let badge = '局部基准';
             let shortBadge = '局部';
             let summary = `局部基准 ${matchedRunnable.toLocaleString()} 条`;
 
-            if (ciHit > 0 && pureRegPct < PURE_REG_NOISE_THRESHOLD) {
+            if (ciHit > 0 && pureRegPct < PURE_REG_THRESHOLD) {
                 kind = 'ci_only';
                 badge = '仅 ci_night';
                 shortBadge = '仅 ci';
-                summary = `ci_night 覆盖 ${fmtBucketPct(ciHit, ciTotal)}（${ciHit.toLocaleString()}/${ciTotal.toLocaleString()}）· 无 regression 基准`;
-            } else if (ciHit > 0 && pureRegPct >= PURE_REG_NOISE_THRESHOLD) {
+                summary = `ci_night 覆盖 ${fmtBucketPct(ciHit, ciTotal)}（${ciHit.toLocaleString()}/${ciTotal.toLocaleString()}）· 无全量 regression 基准`;
+            } else if (ciHit > 0 && pureRegPct >= PURE_REG_THRESHOLD) {
                 kind = 'ci_and_reg';
                 badge = 'ci + reg';
                 shortBadge = 'ci+reg';
