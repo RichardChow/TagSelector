@@ -1551,6 +1551,11 @@ input[type="radio"] {
   justify-content: space-between;
   gap: 8px;
 }
+.duration-fallback-row {
+  display: flex;
+  align-items: center;
+  padding-top: 2px;
+}
 .duration-job-select {
   flex: 1;
   min-width: 0;
@@ -1708,12 +1713,27 @@ input[type="radio"] {
   color: var(--ink-3);
   padding: 2px 4px;
   border-radius: var(--r-xs);
-  display: block;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
   text-align: left;
   width: 100%;
+}
+.m-file-title-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
+}
+.m-file-dur {
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.m-file-dur.is-muted {
+  color: var(--ink-4);
 }
 .m-file-title:hover { color: var(--ink-1); background: var(--bg-hover); }
 .m-case-item {
@@ -1732,6 +1752,22 @@ input[type="radio"] {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.m-case-meta {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.m-case-dur {
+  color: var(--ink-2);
+}
+.m-case-dur.is-muted {
+  color: var(--ink-4);
+}
+.m-case-line {
+  color: var(--ink-3);
 }
 
 /* ==========================================================================

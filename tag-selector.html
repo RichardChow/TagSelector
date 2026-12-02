@@ -10,8 +10,8 @@
       if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
     } catch (e) {}
   </script>
-  <link rel="stylesheet" href="tokens.css?v=2.4">
-  <link rel="stylesheet" href="styles.css?v=2.4">
+  <link rel="stylesheet" href="tokens.css?v=2.5">
+  <link rel="stylesheet" href="styles.css?v=2.5">
 </head>
 <body>
   <div id="app" class="shell">
@@ -206,6 +206,12 @@
               <span>含升级</span>
             </label>
           </div>
+          <div id="durationCrossEnvRow" class="duration-fallback-row" hidden>
+            <label class="duration-upgrade-toggle">
+              <input id="durationCrossEnv" type="checkbox">
+              <span id="durationCrossEnvLabel">缺项借跨环境参考</span>
+            </label>
+          </div>
           <div id="durationNotice" class="duration-notice" hidden></div>
           <div id="durationBreakdown" class="duration-breakdown" hidden></div>
         </div>
@@ -253,12 +259,12 @@
     <input id="importReplaceInput" type="file" accept=".json" hidden>
   </div>
 
-  <script src="config.js?v=2.4"></script>
-  <script src="data/suite-tags.js?v=2.4"></script>
-  <script src="data/duration-baseline.js?v=2.4"></script>
-  <script src="rf-engine.js?v=2.4"></script>
-  <script src="api-client.js?v=2.4"></script>
-  <script src="ui-common.js?v=2.4"></script>
-  <script src="script.js?v=2.4"></script>
+  <script src="config.js?v=2.5"></script>
+  <script src="data/suite-tags.js?v=2.5"></script>
+  <script src="data/duration-baseline.js?v=2.5"></script>
+  <script src="rf-engine.js?v=2.5"></script>
+  <script src="api-client.js?v=2.5"></script>
+  <script src="ui-common.js?v=2.5"></script>
+  <script src="script.js?v=2.5"></script>
 </body>
 </html>

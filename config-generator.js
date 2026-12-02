@@ -81,6 +81,7 @@
             // Runtime duration baseline estimation per environment file (Section 20.5)
             this.durationModel = null;
             this.durationIncludeUpgrade = UI.storage.getString(DURATION_UPGRADE_KEY, 'true') !== 'false';
+            this.durationCrossEnv = false;
             this.durationHelpOpen = false;
             this.collapsedDurationFiles = new Set();
 
@@ -108,13 +109,14 @@
                 'btnClearComposer', 'liveHitPill', 'btnComposerSubmit',
                 'rightPanel', 'btnCloseRight', 'previewStatus', 'yamlPreview',
                 'yamlStatsLine', 'txtDurationBox', 'txtDurationIncludeUpgrade',
+                'txtDurationCrossEnvWrap', 'txtDurationCrossEnv',
                 'btnTxtDurationHelp', 'txtDurationHelpNote',
                 'txtDurationList', 'txtDurationFoot',
                 'btnCopyYaml', 'btnGenerate', 'generateHint'
             ];
             const out = {};
             ids.forEach(id => { out[id] = document.getElementById(id); });
-            out.txtDurationUpgradeWrap = out.txtDurationBox ? out.txtDurationBox.querySelector('.duration-upgrade-toggle') : null;
+            out.txtDurationUpgradeWrap = out.txtDurationIncludeUpgrade ? out.txtDurationIncludeUpgrade.closest('label') : null;
             return out;
         }
 
@@ -1128,6 +1130,7 @@
             if (this.durationModel.staleMismatch) {
                 box.hidden = false;
                 if (this.els.txtDurationUpgradeWrap) this.els.txtDurationUpgradeWrap.hidden = true;
+                if (this.els.txtDurationCrossEnvWrap) this.els.txtDurationCrossEnvWrap.hidden = true;
                 listEl.textContent = '';
                 footEl.className = 'txt-duration-foot is-warn';
                 footEl.textContent = '耗时基准与当前用例树快照不一致，待重新采集刷新';
@@ -1142,6 +1145,7 @@
             listEl.textContent = '';
 
             if (!evalRes || evalRes.matchedCount === 0) {
+                if (this.els.txtDurationCrossEnvWrap) this.els.txtDurationCrossEnvWrap.hidden = true;
                 footEl.className = 'txt-duration-foot';
                 footEl.textContent = '当前合并参数命中 0 条可执行用例';
                 return;
@@ -1152,27 +1156,62 @@
                 : 0.5;
             const items = RF.estimateForTxtFiles(evalRes, this.durationModel, this.selectedFiles, {
                 includeUpgrade: this.durationIncludeUpgrade,
+                crossEnvFallback: this.durationCrossEnv,
                 lowCoverageThreshold: lowThreshold
             });
 
+            let anyCanBorrow = false;
+            const ciOnlyMissingFiles = [];
+            let maxMissingPureReg = 0;
+
+            const buildJobLabelWrap = (jobName) => {
+                const wrap = el('span', 'txt-duration-job-wrap');
+                const jobSpan = el('span', 'txt-duration-job', jobName);
+                jobSpan.title = jobName;
+                wrap.appendChild(jobSpan);
+                const jm = this.durationModel.jobsByName && this.durationModel.jobsByName.get(jobName);
+                if (jm && jm.scope && jm.scope.shortBadge) {
+                    const cls = `txt-job-scope-badge${jm.scope.kind === 'ci_only' ? ' is-ci-only' : ''}`;
+                    const b = el('span', cls, jm.scope.shortBadge);
+                    if (jm.scope.summary) b.title = `${jobName}：${jm.scope.summary}`;
+                    wrap.appendChild(b);
+                }
+                return wrap;
+            };
+
             const buildEstimateRight = (est, jobName) => {
+                if (est && est.borrowCandidate && est.borrowCandidate.borrowableCount > 0) {
+                    anyCanBorrow = true;
+                }
                 if (!est || est.status === 'no_coverage') {
                     const right = el('span', 'txt-duration-right is-warn', '暂无基准');
                     right.title = `${jobName}：历史库中未运行过所选 ${evalRes.matchedCount} 条用例`;
                     return right;
                 }
                 const fmt = RF.formatDuration(est.totalMs);
+                if (est.status === 'cross_env' && est.borrowedCaseCount > 0) {
+                    const stillMissing = est.unmatchedAfterBorrowCount || 0;
+                    const pfx = stillMissing > 0 ? '≥' : '≈';
+                    const right = el('span', 'txt-duration-right', `${pfx} ${fmt} · 借 ${est.borrowedCaseCount} 条`);
+                    const tips = [`${jobName}：本机覆盖 ${est.matchedCaseCount}/${est.totalCases} 条 + 借用 ${est.borrowedFromJob} 参考 ${est.borrowedCaseCount} 条`];
+                    if (stillMissing > 0) tips.push(`仍缺 ${stillMissing} 条未计入`);
+                    if (!est.hasRootSetup) tips.push('不含 Root 初始化/升级耗时');
+                    right.title = tips.join('\n');
+                    return right;
+                }
                 const isFull = est.status === 'complete' || est.matchedCaseCount === est.totalCases;
                 const pct = isFull
                     ? 100
                     : Math.min(99, Math.max(1, Math.round(est.coveragePct * 100)));
                 const isWarn = est.status === 'low_coverage';
-                const label = isFull ? `约 ${fmt} · 全覆盖` : `≥ ${fmt} · 覆盖 ${pct}%`;
+                const label = isFull
+                    ? `约 ${fmt} · 全覆盖`
+                    : (est.coveragePct >= 0.95 ? `≥ ${fmt} · 已覆盖 ${pct}%` : `≥ ${fmt} · ${est.matchedCaseCount}/${est.totalCases} (${pct}%)`);
                 const right = el('span', `txt-duration-right${isWarn ? ' is-warn' : ''}`, label);
                 const missing = Math.max(0, est.totalCases - est.matchedCaseCount);
                 const tips = isFull
                     ? [`${jobName}：全部 ${est.matchedCaseCount}/${est.totalCases} 条命中用例均有历史耗时（100%）`]
-                    : [`${jobName}：${est.matchedCaseCount}/${est.totalCases} 条命中用例有历史耗时（覆盖 ${pct}%），其余 ${missing} 条未计入时长，实际可能更长`];
+                    : [`${jobName}：已覆盖 ${est.matchedCaseCount}/${est.totalCases} 条（${pct}%），缺少 ${missing} 条${est.missingPureRegCount > 0 ? `（含 ${est.missingPureRegCount} 条纯 regression）` : ''}`];
                 if (!est.hasRootSetup) tips.push('不含 Root 初始化/升级耗时');
                 right.title = tips.join('\n');
                 return right;
@@ -1183,6 +1222,20 @@
                     const alts = Array.isArray(item.alternatives) && item.alternatives.length > 0
                         ? item.alternatives
                         : [{ jobName: item.jobName, estimate: item.estimate }];
+
+                    // Track if all jobs under this .txt are ci_only and missing pure regression
+                    const allCiOnlyMissingReg = !this.durationCrossEnv && alts.every(a => {
+                        const jm = this.durationModel.jobsByName && this.durationModel.jobsByName.get(a.jobName);
+                        return jm && jm.scope && jm.scope.kind === 'ci_only' && a.estimate && a.estimate.missingPureRegCount > 0;
+                    });
+                    if (allCiOnlyMissingReg) {
+                        ciOnlyMissingFiles.push(item.fileName);
+                        alts.forEach(a => {
+                            if (a.estimate && a.estimate.missingPureRegCount > maxMissingPureReg) {
+                                maxMissingPureReg = a.estimate.missingPureRegCount;
+                            }
+                        });
+                    }
 
                     if (alts.length > 1) {
                         const fileKey = String(item.fileName || '').toLowerCase();
@@ -1210,14 +1263,18 @@
                         });
                         group.appendChild(head);
 
+                        // Evaluate right labels even when collapsed so anyCanBorrow stays accurate
+                        const builtSubs = alts.map(alt => ({
+                            jobWrap: buildJobLabelWrap(alt.jobName),
+                            rightEl: buildEstimateRight(alt.estimate, alt.jobName)
+                        }));
+
                         if (!isCollapsed) {
                             const subWrap = el('div', 'txt-duration-subrows');
-                            alts.forEach(alt => {
+                            builtSubs.forEach(bs => {
                                 const sub = el('div', 'txt-duration-subrow');
-                                const jobSpan = el('span', 'txt-duration-job', alt.jobName);
-                                jobSpan.title = alt.jobName;
-                                sub.appendChild(jobSpan);
-                                sub.appendChild(buildEstimateRight(alt.estimate, alt.jobName));
+                                sub.appendChild(bs.jobWrap);
+                                sub.appendChild(bs.rightEl);
                                 subWrap.appendChild(sub);
                             });
                             group.appendChild(subWrap);
@@ -1230,9 +1287,7 @@
                     const row = el('div', 'txt-duration-row');
                     const left = el('span', 'txt-duration-left');
                     left.appendChild(el('span', 'txt-duration-file', item.fileName));
-                    const jobSpan = el('span', 'txt-duration-job', item.jobName);
-                    jobSpan.title = item.jobName;
-                    left.appendChild(jobSpan);
+                    left.appendChild(buildJobLabelWrap(item.jobName));
                     row.appendChild(left);
                     row.appendChild(buildEstimateRight(item.estimate, item.jobName));
                     listEl.appendChild(row);
@@ -1251,8 +1306,25 @@
                 listEl.appendChild(row);
             });
 
+            if (this.els.txtDurationCrossEnvWrap && this.els.txtDurationCrossEnv) {
+                this.els.txtDurationCrossEnvWrap.hidden = !(anyCanBorrow || this.durationCrossEnv);
+                this.els.txtDurationCrossEnv.checked = this.durationCrossEnv;
+            }
+
             footEl.className = 'txt-duration-foot';
-            footEl.textContent = `命中 ${evalRes.matchedCount.toLocaleString()} 用例 · 未叠加测试床 YAML 固有排除`;
+            footEl.textContent = '';
+            if (ciOnlyMissingFiles.length > 0 && maxMissingPureReg > 0) {
+                const reasonDiv = el(
+                    'div',
+                    'txt-duration-reason',
+                    `${ciOnlyMissingFiles.join('、')} 仅含 ci_night 历史，缺少 ${maxMissingPureReg} 条纯 regression 基准${anyCanBorrow ? '（可勾选「缺项借参考」估算）' : ''}`
+                );
+                footEl.appendChild(reasonDiv);
+            } else if (this.durationCrossEnv && anyCanBorrow) {
+                const noteDiv = el('div', '', '已开启跨环境参考：缺失项按高覆盖测试床补齐估算');
+                footEl.appendChild(noteDiv);
+            }
+            footEl.appendChild(el('div', '', `命中 ${evalRes.matchedCount.toLocaleString()} 用例 · 未叠加测试床 YAML 固有排除`));
         }
 
         /* ==================== Environment Files & Custom Filename (Section 9.7 & 19.6) ==================== */
@@ -2260,6 +2332,13 @@
                 this.els.txtDurationIncludeUpgrade.addEventListener('change', () => {
                     this.durationIncludeUpgrade = Boolean(this.els.txtDurationIncludeUpgrade.checked);
                     UI.storage.setString(DURATION_UPGRADE_KEY, this.durationIncludeUpgrade ? 'true' : 'false');
+                    this._renderTxtDurationBox();
+                });
+            }
+
+            if (this.els.txtDurationCrossEnv) {
+                this.els.txtDurationCrossEnv.addEventListener('change', () => {
+                    this.durationCrossEnv = Boolean(this.els.txtDurationCrossEnv.checked);
                     this._renderTxtDurationBox();
                 });
             }

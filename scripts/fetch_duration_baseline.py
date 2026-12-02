@@ -240,6 +240,8 @@ def index_suite_tags(raw_suite_tags):
                 applied = c_own if c_own else default_tags
                 c_norm = union_norm(eff_norm, applied)
                 is_debug = "debug" in c_norm
+                has_ci = "cinight" in c_norm
+                has_pure_reg = ("regression" in c_norm) and not has_ci
                 c_idx = len(cases)
                 cases.append({
                     "case_idx": c_idx,
@@ -247,6 +249,7 @@ def index_suite_tags(raw_suite_tags):
                     "rel_path": rel_path,
                     "name": cname,
                     "is_runnable": not is_debug,
+                    "bucket": 0 if is_debug else (1 if has_ci else (2 if has_pure_reg else 3)),
                 })
         else:
             for ch in (raw_node[2] or []):
@@ -257,6 +260,8 @@ def index_suite_tags(raw_suite_tags):
 
     tree_hash = compute_tree_hash(raw_suite_tags)
     runnable_count = sum(1 for c in cases if c["is_runnable"])
+    ci_count = sum(1 for c in cases if c["bucket"] == 1)
+    pure_reg_count = sum(1 for c in cases if c["bucket"] == 2)
     return {
         "source": root_name,
         "generated": raw_suite_tags.get("generated") or "",
@@ -264,6 +269,8 @@ def index_suite_tags(raw_suite_tags):
         "suite_count": len(suites),
         "case_count": len(cases),
         "runnable_count": runnable_count,
+        "ci_count": ci_count,
+        "pure_reg_count": pure_reg_count,
         "suites": suites,
         "cases": cases,
     }
@@ -504,10 +511,34 @@ def generate_duration_baseline(
 
         jobs_out[jname] = entry
         st = entry["stats"]
+        c_flat = entry.get("c") or []
+        cases_list = idx_meta["cases"]
+        ci_hit = 0
+        pure_reg_hit = 0
+        for ci_i in range(0, len(c_flat) - 1, 2):
+            cidx = c_flat[ci_i]
+            if 0 <= cidx < len(cases_list):
+                bk = cases_list[cidx].get("bucket", 0)
+                if bk == 1:
+                    ci_hit += 1
+                elif bk == 2:
+                    pure_reg_hit += 1
+        ci_tot = idx_meta.get("ci_count") or 0
+        pr_tot = idx_meta.get("pure_reg_count") or 0
+        ci_pct = int(round(ci_hit * 100.0 / ci_tot)) if ci_tot > 0 else 0
+        pr_pct = int(round(pure_reg_hit * 100.0 / pr_tot)) if pr_tot > 0 else 0
+        if ci_hit > 0 and (pure_reg_hit / pr_tot if pr_tot > 0 else 0.0) < 0.05:
+            scope_tag = "仅 ci_night"
+        elif ci_hit > 0:
+            scope_tag = "ci + reg"
+        elif pure_reg_hit > 0:
+            scope_tag = "仅 reg"
+        else:
+            scope_tag = "局部"
         print(
-            f"[ok] {jname}: runnable={st['matchedRunnable']}/{st['totalRunnable']} "
-            f"suites={st['matchedSuites']}/{st['totalSuites']} "
-            f"ff={st['failFallbackCount']} sz={st['skipZeroCount']}"
+            f"[ok] {jname} [{scope_tag}]: ci={ci_hit}/{ci_tot}({ci_pct}%) "
+            f"pure_reg={pure_reg_hit}/{pr_tot}({pr_pct}%) total={st['matchedRunnable']} "
+            f"suites={st['matchedSuites']}/{st['totalSuites']} ff={st['failFallbackCount']} sz={st['skipZeroCount']}"
         )
 
     if not jobs_out:

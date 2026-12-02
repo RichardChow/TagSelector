@@ -10,9 +10,9 @@
       if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
     } catch (e) {}
   </script>
-  <link rel="stylesheet" href="tokens.css?v=2.4">
-  <link rel="stylesheet" href="styles.css?v=2.4">
-  <link rel="stylesheet" href="config-generator.css?v=2.4">
+  <link rel="stylesheet" href="tokens.css?v=2.5">
+  <link rel="stylesheet" href="styles.css?v=2.5">
+  <link rel="stylesheet" href="config-generator.css?v=2.5">
 </head>
 <body>
   <div id="app" class="shell">
@@ -257,15 +257,21 @@
           <div class="txt-duration-head">
             <span class="txt-duration-title-wrap">
               <span class="txt-duration-title">按环境预估耗时</span>
-              <button id="btnTxtDurationHelp" class="txt-duration-help-btn" type="button" aria-label="查看覆盖率说明" aria-expanded="false" title="「覆盖 X%」表示命中用例中该测试床有历史耗时记录的比例；未覆盖用例未计入时长，前带 ≥ 表示实际耗时可能更长（点击展开说明）">?</button>
+              <button id="btnTxtDurationHelp" class="txt-duration-help-btn" type="button" aria-label="查看耗时说明" aria-expanded="false" title="点击展开环境级别徽标、覆盖率与跨环境参考说明">?</button>
             </span>
-            <label class="duration-upgrade-toggle">
-              <input id="txtDurationIncludeUpgrade" type="checkbox" checked>
-              <span>含升级</span>
-            </label>
+            <span class="txt-duration-toggles">
+              <label id="txtDurationCrossEnvWrap" class="duration-upgrade-toggle" hidden title="默认关闭；勾选后对当前环境缺失的用例（如纯 regression）借用高覆盖测试床耗时补齐估算">
+                <input id="txtDurationCrossEnv" type="checkbox">
+                <span>缺项借参考</span>
+              </label>
+              <label class="duration-upgrade-toggle">
+                <input id="txtDurationIncludeUpgrade" type="checkbox" checked>
+                <span>含升级</span>
+              </label>
+            </span>
           </div>
           <div id="txtDurationHelpNote" class="txt-duration-help-note" hidden>
-            「覆盖 X%」指命中用例中该测试床有历史耗时记录的比例；未覆盖的用例未计入总时长，因此前带 ≥（实际耗时可能更长）。多 Job 环境默认列出全部对应测试床。
+            Job 旁徽标（如 [仅 ci] / [ci+reg]）表示该环境历史实际跑过的测试级别（悬停可看各级别覆盖健康度）。当选中用例超出该环境历史范围时显示已命中条数与 ≥ 下限；可按需勾选「缺项借参考」借用全量环境估算完整时长。
           </div>
           <div id="txtDurationList" class="txt-duration-list"></div>
           <div id="txtDurationFoot" class="txt-duration-foot"></div>
@@ -325,12 +331,12 @@
     <div id="toastWrap" class="toast-wrap"></div>
   </div>
 
-  <script src="config.js?v=2.4"></script>
-  <script src="data/suite-tags.js?v=2.4"></script>
-  <script src="data/duration-baseline.js?v=2.4"></script>
-  <script src="rf-engine.js?v=2.4"></script>
-  <script src="api-client.js?v=2.4"></script>
-  <script src="ui-common.js?v=2.4"></script>
-  <script src="config-generator.js?v=2.4"></script>
+  <script src="config.js?v=2.5"></script>
+  <script src="data/suite-tags.js?v=2.5"></script>
+  <script src="data/duration-baseline.js?v=2.5"></script>
+  <script src="rf-engine.js?v=2.5"></script>
+  <script src="api-client.js?v=2.5"></script>
+  <script src="ui-common.js?v=2.5"></script>
+  <script src="config-generator.js?v=2.5"></script>
 </body>
 </html>

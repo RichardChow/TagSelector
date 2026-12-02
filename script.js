@@ -101,6 +101,7 @@
             this.durationDetailOpen = false;
             this.selectedDurationJob = UI.storage.getString(DURATION_JOB_KEY, '');
             this.durationIncludeUpgrade = UI.storage.getString(DURATION_UPGRADE_KEY, 'true') !== 'false';
+            this.durationCrossEnv = false;
 
             this.els = this._cacheDom();
             this._initShell();
@@ -133,6 +134,7 @@
                 'rightPanel', 'btnCloseRight', 'fmtSwitch', 'outputCode', 'outputStats',
                 'durationCard', 'durationValue', 'durationCoverage', 'btnDurationDetail',
                 'durationJobSelect', 'durationUpgradeWrap', 'durationIncludeUpgrade',
+                'durationCrossEnvRow', 'durationCrossEnv', 'durationCrossEnvLabel',
                 'durationNotice', 'durationBreakdown',
                 'btnCopyOutput', 'btnSaveConfig', 'btnSendToTxt',
                 'matchedCount', 'matchedFilter', 'matchedList',
@@ -1586,8 +1588,10 @@
                     const matchedCnt = (jm.stats && typeof jm.stats.matchedRunnable === 'number')
                         ? jm.stats.matchedRunnable
                         : 0;
-                    const opt = el('option', '', `${jm.name} · ${matchedCnt.toLocaleString()} 基准`);
+                    const badge = (jm.scope && jm.scope.badge) ? jm.scope.badge : `${matchedCnt.toLocaleString()} 基准`;
+                    const opt = el('option', '', `${jm.name} [${badge}]`);
                     opt.value = jm.name;
+                    if (jm.scope && jm.scope.summary) opt.title = jm.scope.summary;
                     optGroup.appendChild(opt);
                 });
                 sel.appendChild(optGroup);
@@ -1604,6 +1608,7 @@
                 this.els.durationJobSelect.value = jobName;
             }
             this._renderDurationUI();
+            this._renderMatchedInspector();
         }
 
         _renderDurationUI() {
@@ -1623,6 +1628,7 @@
             const est = RF.estimateDuration(this.evalResult, this.durationModel, {
                 jobName: this.selectedDurationJob,
                 includeUpgrade: this.durationIncludeUpgrade,
+                crossEnvFallback: this.durationCrossEnv,
                 lowCoverageThreshold: lowThreshold
             });
 
@@ -1635,6 +1641,7 @@
             if (est.status === 'stale') {
                 card.hidden = false;
                 if (this.els.durationControlsRow) this.els.durationControlsRow.hidden = true;
+                if (this.els.durationCrossEnvRow) this.els.durationCrossEnvRow.hidden = true;
                 this.els.btnDurationDetail.hidden = true;
                 this.els.durationBreakdown.hidden = true;
                 this.els.durationValue.className = 'duration-value mono tabular is-warn';
@@ -1651,11 +1658,38 @@
             card.hidden = false;
             if (this.els.durationControlsRow) this.els.durationControlsRow.hidden = false;
             this.selectedDurationJob = est.jobName;
-            if (this.els.durationJobSelect && this.els.durationJobSelect.value !== est.jobName) {
-                this.els.durationJobSelect.value = est.jobName;
+            if (this.els.durationJobSelect) {
+                if (this.els.durationJobSelect.value !== est.jobName) {
+                    this.els.durationJobSelect.value = est.jobName;
+                }
+                const jmTip = est.jobMeta && est.jobMeta.scope && est.jobMeta.scope.summary;
+                this.els.durationJobSelect.title = jmTip || '';
+            }
+
+            if (this.els.durationCrossEnvRow && this.els.durationCrossEnv) {
+                const cand = est.borrowCandidate;
+                const canBorrow = Boolean(cand && cand.borrowableCount > 0);
+                this.els.durationCrossEnvRow.hidden = !(canBorrow || this.durationCrossEnv);
+                this.els.durationCrossEnv.checked = this.durationCrossEnv;
+                if (this.els.durationCrossEnvLabel) {
+                    this.els.durationCrossEnvLabel.textContent = canBorrow
+                        ? `缺项借参考（借 ${cand.jobName} 补 ${cand.borrowableCount} 条）`
+                        : '缺项借跨环境参考';
+                }
             }
 
             const jm = est.jobMeta;
+            const scopeKind = (jm && jm.scope) ? jm.scope.kind : '';
+            const buildMissingReason = () => {
+                if (scopeKind === 'ci_only' && est.missingPureRegCount > 0) {
+                    return `${est.jobName} 仅含 ci_night 历史，缺少 ${est.missingPureRegCount} 条纯 regression 基准`;
+                }
+                if (est.missingPureRegCount > 0) {
+                    return `缺少 ${est.missingCaseCount} 条基准（含 ${est.missingPureRegCount} 条纯 regression）`;
+                }
+                return `缺少 ${est.missingCaseCount} 条用例基准，当前为下限估算`;
+            };
+
             const chk = this.els.durationIncludeUpgrade;
             const wrap = this.els.durationUpgradeWrap;
             if (jm && chk && wrap) {
@@ -1688,14 +1722,17 @@
                 this.els.durationValue.className = 'duration-value mono tabular is-warn';
                 this.els.durationValue.textContent = '暂无基准';
                 this.els.durationCoverage.hidden = false;
-                this.els.durationCoverage.textContent = `0/${est.totalCases}`;
+                this.els.durationCoverage.textContent = `已覆盖 0/${est.totalCases}`;
                 this.els.durationNotice.hidden = false;
                 this.els.durationNotice.className = 'duration-notice is-warn';
                 this.els.durationNotice.textContent = '';
-                this.els.durationNotice.appendChild(el('span', '', `当前基准未运行过所选 ${est.totalCases} 条用例`));
+                const noCovMsg = (scopeKind === 'ci_only' && est.missingPureRegCount > 0)
+                    ? `${est.jobName} 仅含 ci_night 历史，未包含这 ${est.missingPureRegCount} 条纯 regression 用例`
+                    : `当前基准未运行过所选 ${est.totalCases} 条用例`;
+                this.els.durationNotice.appendChild(el('span', '', noCovMsg));
                 if (est.suggestedJob) {
                     const sugPct = Math.max(1, Math.round(est.suggestedJob.coveragePct * 100));
-                    const btn = el('button', 'duration-suggest-btn', `切换至 ${est.suggestedJob.jobName}（覆盖 ${sugPct}%）`);
+                    const btn = el('button', 'duration-suggest-btn', `切至 ${est.suggestedJob.jobName}（覆盖 ${sugPct}%）`);
                     btn.type = 'button';
                     btn.addEventListener('click', () => this._switchDurationJob(est.suggestedJob.jobName));
                     this.els.durationNotice.appendChild(btn);
@@ -1709,33 +1746,50 @@
             const pct = est.matchedCaseCount === est.totalCases ? 100 : Math.min(99, Math.max(1, rawPct));
             const highSkipZero = est.matchedCaseCount > 0 && (est.skipZeroCount / est.matchedCaseCount) >= 0.2;
 
-            if (est.status === 'low_coverage') {
-                this.els.durationValue.className = 'duration-value mono tabular is-warn';
+            if (est.status === 'cross_env') {
+                const stillMissing = est.unmatchedAfterBorrowCount || 0;
+                const pfx = stillMissing > 0 ? '≥' : '≈';
+                this.els.durationValue.className = 'duration-value mono tabular';
+                this.els.durationValue.textContent = `${pfx} ${fmtTotal}`;
+                this.els.durationCoverage.hidden = false;
+                this.els.durationCoverage.textContent = `含 ${est.borrowedCaseCount} 条跨环境参考`;
+                this.els.durationNotice.hidden = false;
+                this.els.durationNotice.className = 'duration-notice';
+                this.els.durationNotice.textContent = '';
+                const parts = [`本机覆盖 ${est.matchedCaseCount}/${est.totalCases} 条 + 借用 ${est.borrowedFromJob} 参考 ${est.borrowedCaseCount} 条`];
+                if (stillMissing > 0) parts.push(`仍缺 ${stillMissing} 条`);
+                this.els.durationNotice.appendChild(el('span', '', parts.join(' · ')));
+                hint.hidden = false;
+                hint.className = 'live-duration-hint mono tabular';
+                hint.textContent = `${pfx} ${fmtTotal}`;
+            } else if (est.status === 'low_coverage' || est.coveragePct < 0.95) {
+                const isLow = est.status === 'low_coverage';
+                this.els.durationValue.className = `duration-value mono tabular${isLow ? ' is-warn' : ''}`;
                 this.els.durationValue.textContent = `≥ ${fmtTotal}`;
                 this.els.durationCoverage.hidden = false;
-                this.els.durationCoverage.textContent = `${est.matchedCaseCount}/${est.totalCases} · ${pct}%`;
+                this.els.durationCoverage.textContent = `已覆盖 ${est.matchedCaseCount}/${est.totalCases}（${pct}%）`;
                 this.els.durationNotice.hidden = false;
-                this.els.durationNotice.className = 'duration-notice is-warn';
+                this.els.durationNotice.className = `duration-notice${isLow ? ' is-warn' : ''}`;
                 this.els.durationNotice.textContent = '';
-                const warnParts = [`仅覆盖 ${pct}%，当前仅为局部下界`];
+                const warnParts = [buildMissingReason()];
                 if (!est.hasRootSetup) warnParts.push('不含 Root 初始化/升级耗时');
                 if (highSkipZero) warnParts.push(`含 ${est.skipZeroCount} 条历史 SKIP(0s)`);
                 this.els.durationNotice.appendChild(el('span', '', warnParts.join(' · ')));
                 if (est.suggestedJob) {
                     const sugPct = Math.max(1, Math.round(est.suggestedJob.coveragePct * 100));
-                    const btn = el('button', 'duration-suggest-btn', `切至 ${est.suggestedJob.jobName}（${sugPct}%）`);
+                    const btn = el('button', 'duration-suggest-btn', `切至 ${est.suggestedJob.jobName}（覆盖 ${sugPct}%）`);
                     btn.type = 'button';
                     btn.addEventListener('click', () => this._switchDurationJob(est.suggestedJob.jobName));
                     this.els.durationNotice.appendChild(btn);
                 }
                 hint.hidden = false;
-                hint.className = 'live-duration-hint mono tabular is-warn';
+                hint.className = `live-duration-hint mono tabular${isLow ? ' is-warn' : ''}`;
                 hint.textContent = `≥ ${fmtTotal}`;
             } else if (est.status === 'partial') {
                 this.els.durationValue.className = 'duration-value mono tabular';
                 this.els.durationValue.textContent = `≥ ${fmtTotal}`;
                 this.els.durationCoverage.hidden = false;
-                this.els.durationCoverage.textContent = `${est.matchedCaseCount}/${est.totalCases} · ${pct}%`;
+                this.els.durationCoverage.textContent = `已覆盖 ${est.matchedCaseCount}/${est.totalCases}（${pct}%）`;
                 const notes = [];
                 if (!est.hasRootSetup) notes.push('不含 Root 初始化/升级耗时');
                 if (highSkipZero) notes.push(`含 ${est.skipZeroCount} 条历史 SKIP(0s)`);
@@ -1754,7 +1808,7 @@
                 this.els.durationValue.className = 'duration-value mono tabular';
                 this.els.durationValue.textContent = `约 ${fmtTotal}`;
                 this.els.durationCoverage.hidden = false;
-                this.els.durationCoverage.textContent = '100% 覆盖';
+                this.els.durationCoverage.textContent = `已覆盖 ${est.matchedCaseCount}/${est.totalCases}（100%）`;
                 if (highSkipZero) {
                     this.els.durationNotice.hidden = false;
                     this.els.durationNotice.className = 'duration-notice';
@@ -1787,7 +1841,17 @@
                 box.appendChild(row);
             };
 
-            addRow('用例耗时', `${RF.formatDuration(est.caseMs)}（${est.matchedCaseCount} / ${est.totalCases} 条）`);
+            if (est.jobMeta && est.jobMeta.scope && est.jobMeta.scope.summary) {
+                const pRow = el('div', 'duration-bd-row');
+                pRow.appendChild(el('span', 'duration-bd-k', '环境基准画像'));
+                pRow.appendChild(el('span', 'duration-bd-v', est.jobMeta.scope.summary));
+                box.appendChild(pRow);
+            }
+
+            addRow('本机用例耗时', `${RF.formatDuration(est.caseMs)}（${est.matchedCaseCount} / ${est.totalCases} 条）`);
+            if (est.borrowedCaseCount > 0) {
+                addRow(`跨环境参考 (${est.borrowedFromJob})`, `${RF.formatDuration(est.borrowedCaseMs)}（${est.borrowedCaseCount} 条）`);
+            }
             addRow(
                 'Root 初始化',
                 est.hasRootSetup
@@ -1805,8 +1869,14 @@
             if (est.failFallbackCount > 0) {
                 addRow('FAIL 参考', `${est.failFallbackCount} 条`);
             }
-            if (est.missingCaseCount > 0) {
-                addRow('无历史基准', `${est.missingCaseCount} 条`);
+            const remainMissing = typeof est.unmatchedAfterBorrowCount === 'number'
+                ? est.unmatchedAfterBorrowCount
+                : est.missingCaseCount;
+            if (remainMissing > 0) {
+                const regDetail = (!est.borrowedCaseCount && est.missingPureRegCount > 0)
+                    ? `（含 ${est.missingPureRegCount} 条纯 reg）`
+                    : '';
+                addRow('无历史基准', `${remainMissing} 条${regDetail}`);
             }
 
             const rawTs = (est.jobMeta && est.jobMeta.recomputedAt) || (this.durationModel && this.durationModel.generated) || '';
@@ -1866,12 +1936,34 @@
                 grp.appendChild(head);
 
                 if (open) {
+                    const hasDurModel = Boolean(this.durationModel && !this.durationModel.staleMismatch);
                     for (const fObj of sData.files.values()) {
                         if (rendered >= MAX_RENDER) break;
                         const fb = el('div', 'm-file-block');
-                        const ft = el('button', 'm-file-title', `${fObj.fileName} (${fObj.cases.length})`);
+                        const ft = el('button', 'm-file-title');
                         ft.type = 'button';
                         ft.title = '点击在左侧树中定位该文件';
+                        ft.appendChild(el('span', 'm-file-title-name', `${fObj.fileName} (${fObj.cases.length})`));
+
+                        if (hasDurModel) {
+                            let fHit = 0;
+                            let fSum = 0;
+                            for (const fc of fObj.cases) {
+                                const d = RF.lookupCaseDuration(this.durationModel, this.selectedDurationJob, fc.caseIdx);
+                                if (d.hasBaseline) {
+                                    fHit += 1;
+                                    fSum += d.ms;
+                                }
+                            }
+                            if (fHit === 0) {
+                                ft.appendChild(el('span', 'm-file-dur is-muted', '— 无基准'));
+                            } else if (fHit < fObj.cases.length) {
+                                ft.appendChild(el('span', 'm-file-dur tabular', `≥ ${RF.formatDuration(fSum)} (${fHit}/${fObj.cases.length})`));
+                            } else {
+                                ft.appendChild(el('span', 'm-file-dur tabular', RF.formatDuration(fSum)));
+                            }
+                        }
+
                         ft.addEventListener('click', () => this._revealNodeInTree(fObj.fileId));
                         fb.appendChild(ft);
 
@@ -1881,7 +1973,20 @@
                             rendered += 1;
                             const ci = el('div', 'm-case-item');
                             ci.appendChild(el('span', 'm-case-name', c.name));
-                            ci.appendChild(el('span', 'mono tabular', `L${c.line}`));
+
+                            const meta = el('span', 'm-case-meta mono tabular');
+                            if (hasDurModel) {
+                                const d = RF.lookupCaseDuration(this.durationModel, this.selectedDurationJob, c.caseIdx);
+                                if (!d.hasBaseline) {
+                                    meta.appendChild(el('span', 'm-case-dur is-muted', '— 无基准'));
+                                } else if (d.flag === 2 && d.ms === 0) {
+                                    meta.appendChild(el('span', 'm-case-dur is-muted', 'SKIP 0s'));
+                                } else {
+                                    meta.appendChild(el('span', 'm-case-dur', RF.formatDuration(d.ms)));
+                                }
+                            }
+                            meta.appendChild(el('span', 'm-case-line', `L${c.line}`));
+                            ci.appendChild(meta);
                             ci.addEventListener('click', () => this._revealNodeInTree(c.id));
                             fb.appendChild(ci);
                         }
@@ -2871,6 +2976,13 @@
                 this.els.durationIncludeUpgrade.addEventListener('change', () => {
                     this.durationIncludeUpgrade = Boolean(this.els.durationIncludeUpgrade.checked);
                     UI.storage.setString(DURATION_UPGRADE_KEY, this.durationIncludeUpgrade ? 'true' : 'false');
+                    this._renderDurationUI();
+                });
+            }
+
+            if (this.els.durationCrossEnv) {
+                this.els.durationCrossEnv.addEventListener('change', () => {
+                    this.durationCrossEnv = Boolean(this.els.durationCrossEnv.checked);
                     this._renderDurationUI();
                 });
             }

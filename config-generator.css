@@ -283,6 +283,13 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  flex-wrap: wrap;
+}
+.txt-duration-toggles {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 .txt-duration-title-wrap {
   display: inline-flex;
@@ -381,6 +388,33 @@
 }
 .txt-duration-subrow .txt-duration-job {
   color: var(--ink-2);
+}
+.txt-duration-job-wrap {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+}
+.txt-job-scope-badge {
+  font-family: var(--font-sans);
+  font-size: var(--fs-xs);
+  padding: 0 4px;
+  border-radius: var(--r-xs);
+  background: var(--tag-bg);
+  color: var(--ink-3);
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: help;
+}
+.txt-job-scope-badge.is-ci-only {
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+}
+.txt-duration-reason {
+  font-size: var(--fs-xs);
+  color: var(--warn-fg);
+  line-height: var(--lh-base);
 }
 .txt-duration-row {
   display: flex;

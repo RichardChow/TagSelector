@@ -991,6 +991,98 @@
         const jobsByName = new Map();
         const jobList = [];
 
+        // Mutually-exclusive runnable buckets from suiteModel:
+        // 1 = ci_night (any runnable case with ci_night), 2 = pure regression (hasReg && !hasCi), 3 = other runnable
+        let caseBucket = null;
+        let ciTotal = 0;
+        let pureRegTotal = 0;
+        let otherTotal = 0;
+        if (suiteModel && Array.isArray(suiteModel.allCases) && caseCount > 0) {
+            caseBucket = new Uint8Array(caseCount);
+            for (let i = 0; i < suiteModel.allCases.length; i++) {
+                const c = suiteModel.allCases[i];
+                const idx = c.caseIdx;
+                if (!c.isRunnable || typeof idx !== 'number' || idx < 0 || idx >= caseCount) continue;
+                if (c.hasCi) {
+                    caseBucket[idx] = 1;
+                    ciTotal += 1;
+                } else if (c.hasReg) {
+                    caseBucket[idx] = 2;
+                    pureRegTotal += 1;
+                } else {
+                    caseBucket[idx] = 3;
+                    otherTotal += 1;
+                }
+            }
+        }
+
+        function fmtBucketPct(hit, tot) {
+            if (tot <= 0 || hit <= 0) return '0%';
+            if (hit >= tot) return '100%';
+            return `${Math.min(99, Math.max(1, Math.round((hit / tot) * 100)))}%`;
+        }
+
+        function buildJobScope(cArr, matchedRunnable) {
+            if (!caseBucket) {
+                return {
+                    kind: 'unknown',
+                    badge: `${matchedRunnable.toLocaleString()} 基准`,
+                    shortBadge: '基准',
+                    summary: `${matchedRunnable.toLocaleString()} 条基准`,
+                    ciHit: 0, ciTotal: 0, ciPct: 0,
+                    pureRegHit: 0, pureRegTotal: 0, pureRegPct: 0,
+                    otherHit: 0, otherTotal: 0
+                };
+            }
+            let ciHit = 0;
+            let pureRegHit = 0;
+            let otherHit = 0;
+            for (let i = 0; i + 1 < cArr.length; i += 2) {
+                const idx = cArr[i];
+                const ms = cArr[i + 1];
+                if (typeof idx !== 'number' || idx < 0 || idx >= caseBucket.length || typeof ms !== 'number' || ms < 0) continue;
+                const b = caseBucket[idx];
+                if (b === 1) ciHit += 1;
+                else if (b === 2) pureRegHit += 1;
+                else if (b === 3) otherHit += 1;
+            }
+            const ciPct = ciTotal > 0 ? ciHit / ciTotal : 0;
+            const pureRegPct = pureRegTotal > 0 ? pureRegHit / pureRegTotal : 0;
+            const PURE_REG_NOISE_THRESHOLD = 0.05;
+
+            let kind = 'other';
+            let badge = '局部基准';
+            let shortBadge = '局部';
+            let summary = `局部基准 ${matchedRunnable.toLocaleString()} 条`;
+
+            if (ciHit > 0 && pureRegPct < PURE_REG_NOISE_THRESHOLD) {
+                kind = 'ci_only';
+                badge = '仅 ci_night';
+                shortBadge = '仅 ci';
+                summary = `ci_night 覆盖 ${fmtBucketPct(ciHit, ciTotal)}（${ciHit.toLocaleString()}/${ciTotal.toLocaleString()}）· 无 regression 基准`;
+            } else if (ciHit > 0 && pureRegPct >= PURE_REG_NOISE_THRESHOLD) {
+                kind = 'ci_and_reg';
+                badge = 'ci + reg';
+                shortBadge = 'ci+reg';
+                summary = `ci_night 覆盖 ${fmtBucketPct(ciHit, ciTotal)}（${ciHit.toLocaleString()}/${ciTotal.toLocaleString()}）· 纯 reg 覆盖 ${fmtBucketPct(pureRegHit, pureRegTotal)}（${pureRegHit.toLocaleString()}/${pureRegTotal.toLocaleString()}）`;
+            } else if (ciHit === 0 && pureRegHit > 0) {
+                kind = 'reg_only';
+                badge = '仅 reg';
+                shortBadge = '仅 reg';
+                summary = `无 ci_night 基准 · 纯 reg 覆盖 ${fmtBucketPct(pureRegHit, pureRegTotal)}（${pureRegHit.toLocaleString()}/${pureRegTotal.toLocaleString()}）`;
+            }
+
+            return {
+                kind,
+                badge,
+                shortBadge,
+                summary,
+                ciHit, ciTotal, ciPct,
+                pureRegHit, pureRegTotal, pureRegPct,
+                otherHit, otherTotal
+            };
+        }
+
         Object.keys(rawJobs).forEach(name => {
             const j = rawJobs[name];
             if (!j || typeof j !== 'object') return;
@@ -1005,6 +1097,7 @@
             const rootDef = (typeof rootArr[0] === 'number' && rootArr[0] >= 0) ? rootArr[0] : null;
             const rootFtpF = (typeof rootArr[1] === 'number' && rootArr[1] >= 0) ? rootArr[1] : null;
             const group = normalizeJobGroup(j.group, name);
+            const scope = buildJobScope(cArr, matchedRunnable);
 
             const meta = {
                 name,
@@ -1013,6 +1106,7 @@
                 txt: j.txt || null,
                 seq: typeof j.seq === 'number' ? j.seq : null,
                 recomputedAt: j.recomputedAt || '',
+                scope,
                 stats: {
                     matchedRunnable,
                     totalRunnable: typeof stats.totalRunnable === 'number' ? stats.totalRunnable : 0,
@@ -1219,95 +1313,58 @@
         return best;
     }
 
-    /**
-     * Atomic P runtime estimation for a given RFEngine.evaluateRules() result (Section 20.3.3).
-     */
-    function estimateDuration(evalResult, durationModel, opts) {
-        if (!durationModel || !durationModel.jobList || durationModel.jobList.length === 0) {
-            return { status: 'unavailable' };
-        }
-        if (durationModel.staleMismatch) {
-            return {
-                status: 'stale',
-                baselineSnapshotGenerated: (durationModel.snapshotRef && durationModel.snapshotRef.generated) || '',
-                currentSnapshotGenerated: durationModel.currentSnapshotGenerated || ''
-            };
-        }
-
-        const options = opts || {};
-        const reqJob = options.jobName;
-        const jobName = (reqJob && durationModel.jobsByName.has(reqJob))
-            ? reqJob
-            : (durationModel.jobsByName.has(durationModel.defaultJob)
-                ? durationModel.defaultJob
-                : durationModel.jobList[0].name);
-        const comp = durationModel.getCompiledJob(jobName);
-        if (!comp) return { status: 'unavailable' };
-
-        const includeUpgrade = options.includeUpgrade !== false;
-        const lowThreshold = typeof options.lowCoverageThreshold === 'number'
-            ? options.lowCoverageThreshold
-            : 0.5;
-
-        if (!evalResult || !Array.isArray(evalResult.matchedCases) || evalResult.matchedCases.length === 0) {
-            return {
-                status: 'empty',
-                jobName,
-                jobMeta: comp.meta,
-                totalCases: 0
-            };
-        }
-
-        const matchedCases = evalResult.matchedCases;
-        const totalCases = matchedCases.length;
-        const visitedSuites = new Uint8Array(durationModel.suiteCount);
-
-        let matchedCaseCount = 0;
-        let missingCaseCount = 0;
-        let caseMs = 0;
-        let skipZeroCount = 0;
-        let failFallbackCount = 0;
-
-        for (let i = 0; i < totalCases; i++) {
-            const c = matchedCases[i];
-            const ancs = c.ancestorSuiteIdxs;
-            if (Array.isArray(ancs)) {
-                for (let k = 0; k < ancs.length; k++) {
-                    const sid = ancs[k];
-                    if (sid >= 0 && sid < visitedSuites.length) visitedSuites[sid] = 1;
+    function _findBestBorrowCandidate(missingCases, durationModel, currentJobName) {
+        if (!Array.isArray(missingCases) || missingCases.length === 0 || !durationModel) return null;
+        let best = null;
+        for (let j = 0; j < durationModel.jobList.length; j++) {
+            const candMeta = durationModel.jobList[j];
+            if (candMeta.name === currentJobName) continue;
+            const comp = durationModel.getCompiledJob(candMeta.name);
+            if (!comp) continue;
+            let hit = 0;
+            let sumMs = 0;
+            let sz = 0;
+            for (let i = 0; i < missingCases.length; i++) {
+                const cidx = missingCases[i].caseIdx;
+                if (typeof cidx === 'number' && cidx >= 0 && cidx < comp.caseMs.length && comp.caseMs[cidx] >= 0) {
+                    hit += 1;
+                    sumMs += comp.caseMs[cidx];
+                    if (comp.caseFlags[cidx] === 2) sz += 1;
                 }
             }
-            const cidx = c.caseIdx;
-            const ms = (typeof cidx === 'number' && cidx >= 0 && cidx < comp.caseMs.length)
-                ? comp.caseMs[cidx]
-                : -1;
-            if (ms >= 0) {
-                matchedCaseCount += 1;
-                caseMs += ms;
-                const fl = comp.caseFlags[cidx];
-                if (fl === 1) failFallbackCount += 1;
-                else if (fl === 2) skipZeroCount += 1;
-            } else {
-                missingCaseCount += 1;
-            }
-        }
-
-        // Guardrail D-20 #1: Never output root setup overhead when 0 cases matched
-        if (matchedCaseCount === 0) {
-            const suggestedJob = _electSuggestedJob(matchedCases, durationModel, jobName, 0, lowThreshold);
-            return {
-                status: 'no_coverage',
-                jobName,
-                jobMeta: comp.meta,
-                totalCases,
-                matchedCaseCount: 0,
-                missingCaseCount: totalCases,
-                coveragePct: 0,
-                totalMs: null,
-                suggestedJob
+            if (hit === 0) continue;
+            const cand = {
+                jobName: candMeta.name,
+                borrowableCount: hit,
+                borrowableMs: sumMs,
+                hasRootSetup: candMeta.hasRootDefault || candMeta.hasRootFtpFalse,
+                skipZeroCount: sz
             };
+            if (!best) { best = cand; continue; }
+            if (cand.borrowableCount !== best.borrowableCount) {
+                if (cand.borrowableCount > best.borrowableCount) best = cand;
+                continue;
+            }
+            if (cand.hasRootSetup !== best.hasRootSetup) {
+                if (cand.hasRootSetup) best = cand;
+                continue;
+            }
+            if (cand.skipZeroCount !== best.skipZeroCount) {
+                if (cand.skipZeroCount < best.skipZeroCount) best = cand;
+                continue;
+            }
+            const candIsDef = cand.jobName === durationModel.defaultJob;
+            const bestIsDef = best.jobName === durationModel.defaultJob;
+            if (candIsDef !== bestIsDef) {
+                if (candIsDef) best = cand;
+                continue;
+            }
+            if (cand.jobName.localeCompare(best.jobName) < 0) best = cand;
         }
+        return best;
+    }
 
+    function _computeSuiteOverhead(comp, visitedSuites, includeUpgrade) {
         let rootSetupMs = null;
         let effectiveIncludeUpgrade = null;
         if (includeUpgrade) {
@@ -1351,13 +1408,161 @@
         }
 
         const overheadMs = (rootSetupMs !== null ? rootSetupMs : 0) + rootTdMs + nonRootOverheadMs;
-        const totalMs = caseMs + overheadMs;
+        return {
+            rootSetupMs,
+            effectiveIncludeUpgrade,
+            hasRootSetup,
+            usedSuiteCount,
+            matchedSuiteCount,
+            rootTdMs,
+            nonRootOverheadMs,
+            overheadMs
+        };
+    }
+
+    /**
+     * Atomic P runtime estimation for a given RFEngine.evaluateRules() result (Section 20.3.3).
+     */
+    function estimateDuration(evalResult, durationModel, opts) {
+        if (!durationModel || !durationModel.jobList || durationModel.jobList.length === 0) {
+            return { status: 'unavailable' };
+        }
+        if (durationModel.staleMismatch) {
+            return {
+                status: 'stale',
+                baselineSnapshotGenerated: (durationModel.snapshotRef && durationModel.snapshotRef.generated) || '',
+                currentSnapshotGenerated: durationModel.currentSnapshotGenerated || ''
+            };
+        }
+
+        const options = opts || {};
+        const reqJob = options.jobName;
+        const jobName = (reqJob && durationModel.jobsByName.has(reqJob))
+            ? reqJob
+            : (durationModel.jobsByName.has(durationModel.defaultJob)
+                ? durationModel.defaultJob
+                : durationModel.jobList[0].name);
+        const comp = durationModel.getCompiledJob(jobName);
+        if (!comp) return { status: 'unavailable' };
+
+        const includeUpgrade = options.includeUpgrade !== false;
+        const crossEnvFallback = options.crossEnvFallback === true;
+        const lowThreshold = typeof options.lowCoverageThreshold === 'number'
+            ? options.lowCoverageThreshold
+            : 0.5;
+
+        if (!evalResult || !Array.isArray(evalResult.matchedCases) || evalResult.matchedCases.length === 0) {
+            return {
+                status: 'empty',
+                jobName,
+                jobMeta: comp.meta,
+                totalCases: 0
+            };
+        }
+
+        const matchedCases = evalResult.matchedCases;
+        const totalCases = matchedCases.length;
+        const visitedSuites = new Uint8Array(durationModel.suiteCount);
+
+        let matchedCaseCount = 0;
+        let missingCaseCount = 0;
+        let missingPureRegCount = 0;
+        let missingCiCount = 0;
+        let missingOtherCount = 0;
+        const missingCases = [];
+        let caseMs = 0;
+        let skipZeroCount = 0;
+        let failFallbackCount = 0;
+
+        for (let i = 0; i < totalCases; i++) {
+            const c = matchedCases[i];
+            const ancs = c.ancestorSuiteIdxs;
+            if (Array.isArray(ancs)) {
+                for (let k = 0; k < ancs.length; k++) {
+                    const sid = ancs[k];
+                    if (sid >= 0 && sid < visitedSuites.length) visitedSuites[sid] = 1;
+                }
+            }
+            const cidx = c.caseIdx;
+            const ms = (typeof cidx === 'number' && cidx >= 0 && cidx < comp.caseMs.length)
+                ? comp.caseMs[cidx]
+                : -1;
+            if (ms >= 0) {
+                matchedCaseCount += 1;
+                caseMs += ms;
+                const fl = comp.caseFlags[cidx];
+                if (fl === 1) failFallbackCount += 1;
+                else if (fl === 2) skipZeroCount += 1;
+            } else {
+                missingCaseCount += 1;
+                missingCases.push(c);
+                if (c.hasCi) missingCiCount += 1;
+                else if (c.hasReg) missingPureRegCount += 1;
+                else missingOtherCount += 1;
+            }
+        }
+
+        const borrowCandidate = missingCaseCount > 0
+            ? _findBestBorrowCandidate(missingCases, durationModel, jobName)
+            : null;
+
+        // Guardrail D-20 #1: Never output root setup overhead when 0 cases matched (unless crossEnvFallback explicitly borrows cases)
+        if (matchedCaseCount === 0 && !(crossEnvFallback && borrowCandidate && borrowCandidate.borrowableCount > 0)) {
+            const suggestedJob = _electSuggestedJob(matchedCases, durationModel, jobName, 0, lowThreshold);
+            return {
+                status: 'no_coverage',
+                jobName,
+                jobMeta: comp.meta,
+                totalCases,
+                matchedCaseCount: 0,
+                missingCaseCount: totalCases,
+                missingPureRegCount,
+                missingCiCount,
+                missingOtherCount,
+                borrowedCaseCount: 0,
+                borrowedCaseMs: 0,
+                borrowedFromJob: null,
+                borrowCandidate,
+                coveragePct: 0,
+                totalMs: null,
+                suggestedJob
+            };
+        }
+
+        let ov = _computeSuiteOverhead(comp, visitedSuites, includeUpgrade);
+        let borrowedCaseCount = 0;
+        let borrowedCaseMs = 0;
+        let borrowedFromJob = null;
+
+        if (crossEnvFallback && borrowCandidate && borrowCandidate.borrowableCount > 0) {
+            borrowedCaseCount = borrowCandidate.borrowableCount;
+            borrowedCaseMs = borrowCandidate.borrowableMs;
+            borrowedFromJob = borrowCandidate.jobName;
+            // If current job has no root setup at all (e.g. 0 native hits), fall back to borrowed job's suite overhead
+            if (!ov.hasRootSetup) {
+                const refComp = durationModel.getCompiledJob(borrowedFromJob);
+                if (refComp) {
+                    const refOv = _computeSuiteOverhead(refComp, visitedSuites, includeUpgrade);
+                    if (refOv.hasRootSetup) ov = refOv;
+                }
+            }
+        }
+
+        const effectiveCoveredCount = matchedCaseCount + borrowedCaseCount;
+        const unmatchedAfterBorrowCount = Math.max(0, totalCases - effectiveCoveredCount);
+        const totalMs = caseMs + borrowedCaseMs + ov.overheadMs;
         const coveragePct = matchedCaseCount / totalCases;
-        const isLowerBound = missingCaseCount > 0 || !hasRootSetup;
+        const effectiveCoveragePct = effectiveCoveredCount / totalCases;
+        const isLowerBound = unmatchedAfterBorrowCount > 0 || !ov.hasRootSetup;
 
         let status = 'complete';
         let suggestedJob = null;
-        if (coveragePct < lowThreshold) {
+        if (borrowedCaseCount > 0) {
+            status = 'cross_env';
+            if (coveragePct < lowThreshold) {
+                suggestedJob = _electSuggestedJob(matchedCases, durationModel, jobName, coveragePct, lowThreshold);
+            }
+        } else if (coveragePct < lowThreshold) {
             status = 'low_coverage';
             suggestedJob = _electSuggestedJob(matchedCases, durationModel, jobName, coveragePct, lowThreshold);
         } else if (isLowerBound) {
@@ -1371,21 +1576,52 @@
             totalCases,
             matchedCaseCount,
             missingCaseCount,
+            missingPureRegCount,
+            missingCiCount,
+            missingOtherCount,
+            borrowedCaseCount,
+            borrowedCaseMs,
+            borrowedFromJob,
+            borrowCandidate,
+            effectiveCoveredCount,
+            effectiveCoveragePct,
+            unmatchedAfterBorrowCount,
             coveragePct,
-            usedSuiteCount,
-            matchedSuiteCount,
+            usedSuiteCount: ov.usedSuiteCount,
+            matchedSuiteCount: ov.matchedSuiteCount,
             caseMs,
-            rootSetupMs,
-            rootTdMs,
-            nonRootOverheadMs,
-            overheadMs,
+            rootSetupMs: ov.rootSetupMs,
+            rootTdMs: ov.rootTdMs,
+            nonRootOverheadMs: ov.nonRootOverheadMs,
+            overheadMs: ov.overheadMs,
             totalMs,
-            hasRootSetup,
-            effectiveIncludeUpgrade,
+            hasRootSetup: ov.hasRootSetup,
+            effectiveIncludeUpgrade: ov.effectiveIncludeUpgrade,
             skipZeroCount,
             failFallbackCount,
             isLowerBound,
             suggestedJob
+        };
+    }
+
+    /**
+     * O(1) per-case baseline duration lookup for Matched Inspector (never treats missing as 0s).
+     */
+    function lookupCaseDuration(durationModel, jobName, caseIdx) {
+        if (!durationModel || durationModel.staleMismatch || typeof caseIdx !== 'number' || caseIdx < 0) {
+            return { hasBaseline: false, ms: null, flag: 0 };
+        }
+        const resolved = (jobName && durationModel.jobsByName.has(jobName))
+            ? jobName
+            : durationModel.defaultJob;
+        const comp = resolved ? durationModel.getCompiledJob(resolved) : null;
+        if (!comp || caseIdx >= comp.caseMs.length || comp.caseMs[caseIdx] < 0) {
+            return { hasBaseline: false, ms: null, flag: 0 };
+        }
+        return {
+            hasBaseline: true,
+            ms: comp.caseMs[caseIdx],
+            flag: comp.caseFlags[caseIdx]
         };
     }
 
@@ -1462,6 +1698,7 @@
         formatDuration,
         compileDurationModel,
         estimateDuration,
+        lookupCaseDuration,
         estimateForTxtFiles
     };
 });
