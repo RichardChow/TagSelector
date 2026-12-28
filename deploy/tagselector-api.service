@@ -1,0 +1,35 @@
+# TagSelector API —— NPTI 测试标签选择器后端（5000 端口），109 生产环境用。
+# 安装（enm 用户，只需一次），详见 docs/OPS_MANUAL.md 第 1 节：
+#   cd /home/enm/NPTI_CLI/tools/web
+#   sudo cp deploy/tagselector-api.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now tagselector-api
+# 启用后开机自动启动，进程退出或被 kill 后 5 秒自动拉起。
+# 与 server/api_ctl.sh 共用 server/.env（只写 KEY=VALUE 字面值）；两者二选一，不要同时托管 5000 端口。
+
+[Unit]
+Description=TagSelector API (NPTI test tag selector backend, port 5000)
+Documentation=file:/home/enm/NPTI_CLI/tools/web/docs/OPS_MANUAL.md
+After=network-online.target remote-fs.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=enm
+WorkingDirectory=/home/enm/NPTI_CLI/tools/web/server
+
+# 日志里有 emoji，固定 stdout 为 UTF-8，不依赖 109 的 locale 设置
+Environment=PYTHONIOENCODING=utf-8
+# PYTHON_BIN 兜底值与 api_ctl.sh 相同；server/.env 里的同名项会覆盖它。
+# systemd 不允许把变量放在可执行程序的位置，所以经 /usr/bin/env 转一手。
+Environment=PYTHON_BIN=/home/enm/NPTI_CLI/tools/web/server/venv/bin/python
+EnvironmentFile=-/home/enm/NPTI_CLI/tools/web/server/.env
+ExecStart=/usr/bin/env $PYTHON_BIN /home/enm/NPTI_CLI/tools/web/server/start_server.py
+
+# 进程退出或被 kill 后 5 秒拉起；StartLimitInterval=0 表示不限制重启次数。
+# 这里用旧写法是为了兼容 RHEL 7 自带的 systemd 219，新版本同样认。
+StartLimitInterval=0
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

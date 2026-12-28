@@ -111,23 +111,8 @@ sudo mount -t cifs \
   -o credentials=/home/enm/.smbcredentials,uid=$(id -u enm),gid=$(id -g enm),file_mode=0664,dir_mode=0775,iocharset=utf8
 ```
 
-### Systemd 服务示例
-```ini
-[Unit]
-Description=TagSelector API Server
-After=network.target
-
-[Service]
-Type=simple
-User=enm
-WorkingDirectory=/home/enm/TagSelector/server
-ExecStart=/home/enm/TagSelector/server/venv/bin/python start_server.py
-Restart=always
-RestartSec=10
-
-[Install]
-WantedBy=multi-user.target
-```
+### 开机自启与自动拉起（systemd）
+仓库自带单元文件 [`deploy/tagselector-api.service`](../deploy/tagselector-api.service)：以 `enm` 身份运行，解释器等配置读取同一份 `server/.env`，109 重启后自动启动，进程退出或被 kill 后 5 秒自动拉起。安装与启停命令见 [OPS_MANUAL.md](OPS_MANUAL.md) 第 1 节。
 
 ---
 

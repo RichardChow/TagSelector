@@ -44,16 +44,38 @@ EOF
 
 > 若 `tools/web/server/venv` 已成功装好依赖，删掉 `PYTHON_BIN=` 那行即可默认使用新版自带的 `venv/bin/python`。
 
-### 若改用 `systemd` 托管（开机自启，需 `sudo`）
+### 推荐改用 `systemd` 托管（开机自启 + 进程被 kill 后自动拉起，需 `sudo`）
+
+用 `api_ctl.sh start` 启动的是 nohup 后台进程：109 重启或进程被人 `kill` / `pkill` 之后不会自己起来，页面会显示「离线」、「保存到服务器」失败。仓库自带单元文件 `deploy/tagselector-api.service`（以 `enm` 运行，读取同一份 `server/.env`），在 109 上执行一次即可：
 
 ```bash
-sudo systemctl status tagselector-api
-sudo systemctl restart tagselector-api
-sudo systemctl stop tagselector-api
-journalctl -u tagselector-api -n 100 -f
+cd /home/enm/NPTI_CLI/tools/web
+# 1) 若还有 api_ctl.sh / nohup 手工启动的后端在跑，先停掉并清掉旧 PID 文件
+bash server/api_ctl.sh stop && rm -f server/api_server.pid
+#    若提示端口仍被占用：按 PID 精确 kill（不要 killall python），释放 5000 端口
+# 2) 安装并启用：enable = 以后开机自动启动，--now = 立即启动
+sudo cp deploy/tagselector-api.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now tagselector-api
+# 3) 验证
+systemctl status tagselector-api --no-pager
+curl -s http://127.0.0.1:5000/jenkins/109/api/status
 ```
 
-> **注意**：`api_ctl.sh` 与 `systemd` 二选一使用，不要同时对 5000 端口启用两套托管。
+装好后在页面上做一次真实的「保存到 Server」，结果里不应出现「已保存到本地备份」。
+
+| 操作 | 命令 |
+|---|---|
+| 查看状态 | `systemctl status tagselector-api` |
+| 重启（升级 `server/api_server.py` 或修改 `server/.env` 后） | `sudo systemctl restart tagselector-api` |
+| 停止 / 启动 | `sudo systemctl stop tagselector-api` / `sudo systemctl start tagselector-api` |
+| 实时日志 | `sudo journalctl -u tagselector-api -f` |
+| 手动备份 | `bash server/api_ctl.sh backup`（与启停方式无关，照常可用） |
+
+> - **注意**：`api_ctl.sh` 与 `systemd` 二选一使用，不要同时对 5000 端口启用两套托管。交给 `systemd` 之后启停一律用上表的 `systemctl` 命令：`api_ctl.sh start` 会报「端口 5000 已被占用」，`stop` 停不掉服务，`status` 会误显示 `[STOPPED]`。
+> - 应用日志仍同时写入 `server/logs/api_server_<启动日期>.log`（文件名取进程启动那天，不随日期切换），`nohup_api.log` 不再更新。
+> - `server/.env` 每行只写 `KEY=VALUE` 字面值（值可以加双引号），不要写 `$变量` 引用或 `export`：`api_ctl.sh` 按 shell 脚本读取它，而 `systemd` 只做字面解析。
+> - 自愈验证：执行 `kill -9 $(systemctl show -p MainPID --value tagselector-api)`，约 5 秒后 `systemctl is-active tagselector-api` 应重新变为 `active`。
 
 ---
 
@@ -148,7 +170,7 @@ cd /home/enm/NPTI_CLI/tools/web
 # 1. 更新代码（若该目录为 git 克隆）
 git pull --ff-only origin main
 
-# 2. 若改了后端 server/api_server.py：重启服务
+# 2. 若改了后端 server/api_server.py：重启服务（已改用 systemd 托管则用 sudo systemctl restart tagselector-api）
 bash server/api_ctl.sh restart
 bash server/api_ctl.sh status
 ```
@@ -163,9 +185,10 @@ bash server/api_ctl.sh status
 |---|---|---|
 | 部署到 109 后 `txt 生成` 页表单靠左不居中、环境复选框挤成一团无样式 | 浏览器缓存了旧版 `config-generator.css`（旧版 44.8 KB，新版约 8.9 KB），或 109 上 `config-generator.css` 未覆盖 / 权限非 644 | 1) 在 109 核对 `ls -l /home/enm/NPTI_CLI/tools/web/config-generator.css` 应约 `8904` 字节且权限 `644`；<br>2) 确认 `txt-generator.html` 已含 `?v=2.3` 并按 `Ctrl+F5` 强制刷新 |
 | `pip install` 报 `ReadTimeoutError` / `SSLEOFError` | 109 无法直连公网 `pypi.org` | 按本文档第 2 节：优先在 `server/.env` 配 `PYTHON_BIN=/home/enm/NPTI_CLI/api/venv/bin/python` 复用旧 venv |
-| 页面左下角灰灯「离线」 | 5000 端口服务未启动，或浏览器缓存了错误 `tagSelectorApiBaseUrl` | 1) 在 109 跑 `bash /home/enm/NPTI_CLI/tools/web/server/api_ctl.sh status`；<br>2) 浏览器 F12 控制台跑 `localStorage.removeItem('tagSelectorApiBaseUrl')` 后刷新 |
+| `systemctl status tagselector-api` 显示 `status=203/EXEC`，或一直在 `activating (auto-restart)` | `server/.env` 里的 `PYTHON_BIN` 路径不存在，或该解释器缺少 flask / flask_cors | `sudo journalctl -u tagselector-api -n 50 --no-pager` 看具体报错；核对 `server/.env`，依赖问题按本文档第 2 节处理 |
+| 页面左下角灰灯「离线」 | 5000 端口服务未启动，或浏览器缓存了错误 `tagSelectorApiBaseUrl` | 1) 在 109 跑 `systemctl status tagselector-api`（未安装 systemd 单元则跑 `bash /home/enm/NPTI_CLI/tools/web/server/api_ctl.sh status`）；<br>2) 浏览器 F12 控制台跑 `localStorage.removeItem('tagSelectorApiBaseUrl')` 后刷新 |
 | 页面左下角显示「后端需更新」且编辑按钮置灰 | 5000 端口还在跑旧版 `/home/enm/NPTI_CLI/api/` 进程（缺少 `/loadSettings` 返回 404） | `ps -ef \| grep api_server` 停掉旧进程后，用 `bash /home/enm/NPTI_CLI/tools/web/server/api_ctl.sh start` 拉起新版 |
-| `start` 报「端口 5000 已被占用」 | 之前手工用 `nohup` 或 `systemd` 起过一份旧进程 | `ps -ef \| grep -E 'api_server\|start_server'` 找到对应 PID 优雅 `kill` 后再 `api_ctl.sh start` |
+| `start` 报「端口 5000 已被占用」 | 之前手工用 `nohup` 或 `systemd` 起过一份旧进程 | `ps -ef \| grep -E 'api_server\|start_server'` 找到对应 PID 优雅 `kill` 后再 `api_ctl.sh start`；若占用者就是 systemd 托管的 `tagselector-api`（`systemctl is-active tagselector-api` 为 `active`），不要再 `api_ctl.sh start`，改用 `sudo systemctl restart tagselector-api` |
 | 点「保存到服务器」提示落到了本地备份目录 | Linux S 盘 CIFS 挂载断开或权限不足 | 检查 `mount \| grep "Version to V&V"` 与 `ls -ld "/home/enm/S/Version to V&V/AT"`，按 [DEPLOYMENT.md](DEPLOYMENT.md) 第 4 节重新挂载 |
 | 页面没有显示「预估运行耗时」或提示版本不一致 | `duration-baseline.json` 仍为空占位符，或 `rf-insight`（`10.91.90.27:18080`）临时不可达 | 在 109 跑 `bash /home/enm/NPTI_CLI/tools/web/deploy/sync-suite-tags.sh` 观察 STEP 4 输出；确认 109 能访问 `http://10.91.90.27:18080/api/live/atom-baseline?job_name=at_1100N_236` |
 | 本地 Windows 脱离 109 联调打不开 | 本地未启动 `dev_local.bat` 或系统代理拦了 `127.0.0.1` | 双击根目录 `dev_local.bat`，访问 `http://127.0.0.1:5000/tag-selector.html`（若代理拦截则将 `127.0.0.1;localhost` 加入代理例外） |
