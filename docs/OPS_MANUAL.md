@@ -75,7 +75,8 @@ curl -s http://127.0.0.1:5000/jenkins/109/api/status
 > - **注意**：`api_ctl.sh` 与 `systemd` 二选一使用，不要同时对 5000 端口启用两套托管。交给 `systemd` 之后启停一律用上表的 `systemctl` 命令：`api_ctl.sh start` 会报「端口 5000 已被占用」，`stop` 停不掉服务，`status` 会误显示 `[STOPPED]`。
 > - 应用日志仍同时写入 `server/logs/api_server_<启动日期>.log`（文件名取进程启动那天，不随日期切换），`nohup_api.log` 不再更新。
 > - `server/.env` 每行只写 `KEY=VALUE` 字面值（值可以加双引号），不要写 `$变量` 引用或 `export`：`api_ctl.sh` 按 shell 脚本读取它，而 `systemd` 只做字面解析。
-> - 自愈验证：执行 `kill -9 $(systemctl show -p MainPID --value tagselector-api)`，约 5 秒后 `systemctl is-active tagselector-api` 应重新变为 `active`。
+> - 单元文件声明了排在 `home-enm-S.automount` 之后启动：若按 [DEPLOYMENT.md](DEPLOYMENT.md) 第 4 节把 S 盘配成开机 automount，重启后后端一定在 S 盘触发点就绪之后才启动；没配这项的主机上不受影响。
+> - 自愈验证：执行 `kill -9 $(systemctl show -p MainPID tagselector-api | cut -d= -f2)`，约 6 秒后 `systemctl is-active tagselector-api` 应重新变为 `active`（109 上实测 5.98 秒；systemd 219 不支持 `systemctl show --value`）。
 
 ---
 
@@ -189,6 +190,6 @@ bash server/api_ctl.sh status
 | 页面左下角灰灯「离线」 | 5000 端口服务未启动，或浏览器缓存了错误 `tagSelectorApiBaseUrl` | 1) 在 109 跑 `systemctl status tagselector-api`（未安装 systemd 单元则跑 `bash /home/enm/NPTI_CLI/tools/web/server/api_ctl.sh status`）；<br>2) 浏览器 F12 控制台跑 `localStorage.removeItem('tagSelectorApiBaseUrl')` 后刷新 |
 | 页面左下角显示「后端需更新」且编辑按钮置灰 | 5000 端口还在跑旧版 `/home/enm/NPTI_CLI/api/` 进程（缺少 `/loadSettings` 返回 404） | `ps -ef \| grep api_server` 停掉旧进程后，用 `bash /home/enm/NPTI_CLI/tools/web/server/api_ctl.sh start` 拉起新版 |
 | `start` 报「端口 5000 已被占用」 | 之前手工用 `nohup` 或 `systemd` 起过一份旧进程 | `ps -ef \| grep -E 'api_server\|start_server'` 找到对应 PID 优雅 `kill` 后再 `api_ctl.sh start`；若占用者就是 systemd 托管的 `tagselector-api`（`systemctl is-active tagselector-api` 为 `active`），不要再 `api_ctl.sh start`，改用 `sudo systemctl restart tagselector-api` |
-| 点「保存到服务器」提示落到了本地备份目录 | Linux S 盘 CIFS 挂载断开或权限不足 | 检查 `mount \| grep "Version to V&V"` 与 `ls -ld "/home/enm/S/Version to V&V/AT"`，按 [DEPLOYMENT.md](DEPLOYMENT.md) 第 4 节重新挂载 |
+| 点「保存到服务器」后，文件名旁提示「原路径权限不足，已保存到本地备份」或「网络路径不可访问，已保存到本地备份」 | 前者：S 盘 CIFS 在挂载但无写权限；后者：S 盘没挂载（109 重启后最常见）。两种情况文件都只落在 109 本地的 `server/data/generated_configs/`，没有到 S 盘 | `findmnt -T /home/enm/S` 确认共享是否挂载；没挂载按 [DEPLOYMENT.md](DEPLOYMENT.md) 第 4 节处理（已配 fstab 的执行 `sudo systemctl restart home-enm-S.automount` 后再 `ls /home/enm/S` 触发挂载），然后重新保存 |
 | 页面没有显示「预估运行耗时」或提示版本不一致 | `duration-baseline.json` 仍为空占位符，或 `rf-insight`（`10.91.90.27:18080`）临时不可达 | 在 109 跑 `bash /home/enm/NPTI_CLI/tools/web/deploy/sync-suite-tags.sh` 观察 STEP 4 输出；确认 109 能访问 `http://10.91.90.27:18080/api/live/atom-baseline?job_name=at_1100N_236` |
 | 本地 Windows 脱离 109 联调打不开 | 本地未启动 `dev_local.bat` 或系统代理拦了 `127.0.0.1` | 双击根目录 `dev_local.bat`，访问 `http://127.0.0.1:5000/tag-selector.html`（若代理拦截则将 `127.0.0.1;localhost` 加入代理例外） |

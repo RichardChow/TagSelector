@@ -1047,12 +1047,14 @@ def save_file():
 
         server_path = get_default_server_save_path()
         local_backup_path = os.path.join(DATA_DIR, 'generated_configs')
+        fallback_warning = None
 
         with FILE_LOCK:
             if not os.path.isdir(server_path):
                 os.makedirs(local_backup_path, exist_ok=True)
                 target_dir = local_backup_path
                 location_info = f"本地备份路径 (网络路径不可访问): {local_backup_path}"
+                fallback_warning = '网络路径不可访问，已保存到本地备份'
                 logger.warning(f"⚠️ 网络路径不可访问，使用本地备份: {server_path}")
             else:
                 target_dir = server_path
@@ -1074,7 +1076,8 @@ def save_file():
                     'location': location_info,
                     'savedAt': datetime.now().isoformat(),
                     'fileSize': len(content.encode('utf-8')),
-                    'renamed': final_file_name != file_name
+                    'renamed': final_file_name != file_name,
+                    'warning': fallback_warning
                 })
 
             except PermissionError:

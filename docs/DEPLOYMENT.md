@@ -111,6 +111,20 @@ sudo mount -t cifs \
   -o credentials=/home/enm/.smbcredentials,uid=$(id -u enm),gid=$(id -g enm),file_mode=0664,dir_mode=0775,iocharset=utf8
 ```
 
+### 开机自动挂载（`/etc/fstab` + automount，推荐）
+
+手工 `mount` 的共享在机器重启后会消失，而后端发现目录不存在时只会把文件存到本地备份目录（页面上会提示「网络路径不可访问，已保存到本地备份」）。把挂载写进 `/etc/fstab` 并用 automount：重启后第一次访问 `/home/enm/S` 时自动挂载，共享暂时不可达也不会卡住开机。共享地址、账号和挂载选项以 109 本机的 `/etc/fstab` 为准（与上面手工挂载保持一致），不要写进仓库：
+
+```bash
+# /etc/fstab 追加一行（示例）：
+# //<file-server>/<share>  /home/enm/S  cifs  credentials=/home/enm/.smbcredentials,vers=3.0,iocharset=utf8,_netdev,noauto,x-systemd.automount  0 0
+sudo systemctl daemon-reload              # 重新生成 home-enm-S.automount / home-enm-S.mount
+systemctl status home-enm-S.automount     # 下次开机自动就绪；要立即生效：sudo umount /home/enm/S && sudo systemctl start home-enm-S.automount
+```
+
+> - 凭据只放在权限 600 的文件里，不要把 `password=` 直接写在命令行上（会留在 `~/.bash_history`）。
+> - `deploy/tagselector-api.service` 已声明排在 `home-enm-S.automount` 之后启动，见 [OPS_MANUAL.md](OPS_MANUAL.md) 第 1 节。
+
 ### 开机自启与自动拉起（systemd）
 仓库自带单元文件 [`deploy/tagselector-api.service`](../deploy/tagselector-api.service)：以 `enm` 身份运行，解释器等配置读取同一份 `server/.env`，109 重启后自动启动，进程退出或被 kill 后 5 秒自动拉起。安装与启停命令见 [OPS_MANUAL.md](OPS_MANUAL.md) 第 1 节。
 

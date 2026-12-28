@@ -11,6 +11,10 @@ Description=TagSelector API (NPTI test tag selector backend, port 5000)
 Documentation=file:/home/enm/NPTI_CLI/tools/web/docs/OPS_MANUAL.md
 After=network-online.target remote-fs.target
 Wants=network-online.target
+# S 盘共享在 /etc/fstab 里配成 x-systemd.automount（挂在 /home/enm/S）时，排在它的触发点之后启动，
+# 这样重启后第一次「保存到 Server」才会触发挂载；没配这项的主机上这一行不起作用
+Wants=home-enm-S.automount
+After=home-enm-S.automount
 
 [Service]
 Type=simple
